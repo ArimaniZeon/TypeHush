@@ -1,0 +1,781 @@
+package com.typehush.writer.ui
+
+import android.app.Application
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.typehush.writer.data.ai.AiService
+import com.typehush.writer.data.model.AiContextMode
+import com.typehush.writer.data.model.AiProfile
+import com.typehush.writer.data.model.AppSettings
+import com.typehush.writer.data.model.ChatMessage
+import com.typehush.writer.data.model.ChatRole
+import com.typehush.writer.data.model.ConflictResolution
+import com.typehush.writer.data.model.EditorSettings
+import com.typehush.writer.data.model.NovelNode
+import com.typehush.writer.data.model.SyncConflict
+import com.typehush.writer.data.model.WebDavConfig
+import com.typehush.writer.data.storage.LocalNovelRepository
+import com.typehush.writer.data.storage.SettingsRepository
+import com.typehush.writer.data.webdav.WebDavClient
+import com.typehush.writer.data.webdav.WebDavSyncEngine
+import com.typehush.writer.domain.MarkdownFormatter
+import com.typehush.writer.domain.NovelTextStats
+import com.typehush.writer.domain.TextEditResult
+import com.typehush.writer.domain.TextSnapshot
+import com.typehush.writer.domain.TextStatistics
+import com.typehush.writer.domain.UndoRedoManager
+import com.typehush.writer.ui.editor.QuickToolbarAction
+import com.typehush.writer.ui.editor.TopSyncIndicator
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class MainUiState(
+    val settings: AppSettings = AppSettings(),
+    val tree: List<NovelNode> = emptyList(),
+    val activeFilePath: String? = null,
+    val textFieldValue: TextFieldValue = TextFieldValue(""),
+    val stats: NovelTextStats = TextStatistics.compute(""),
+    val isFullscreen: Boolean = false,
+    val isPreviewMode: Boolean = false,
+    val showSettings: Boolean = false,
+    val settingsInitialTab: Int = 0,
+    val showAiSheet: Boolean = false,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val hasUnsavedChanges: Boolean = false,
+    val isSyncing: Boolean = false,
+    val lastSyncLabel: String? = null,
+    val statusBanner: String? = null,
+    val conflicts: List<SyncConflict> = emptyList(),
+    val chatMessages: List<ChatMessage> = emptyList(),
+    val isAiGenerating: Boolean = false,
+    val aiContextMode: AiContextMode = AiContextMode.CURRENT_CHAPTER,
+    val isTestingWebDav: Boolean = false,
+    val webDavTestResult: String? = null,
+    val isTestingAi: Boolean = false,
+    val aiTestResult: String? = null
+) {
+    val activeFileName: String
+        get() = activeFilePath?.substringAfterLast('/') ?: "未命名章節.md"
+
+    val selectedText: String
+        get() {
+            val sel = textFieldValue.selection
+            if (sel.collapsed) return ""
+            val start = minOf(sel.start, sel.end).coerceIn(0, textFieldValue.text.length)
+            val end = maxOf(sel.start, sel.end).coerceIn(0, textFieldValue.text.length)
+            return textFieldValue.text.substring(start, end)
+        }
+
+    val topSyncIndicator: TopSyncIndicator
+        get() = when {
+            !settings.webDav.enabled -> TopSyncIndicator.DISABLED
+            isSyncing -> TopSyncIndicator.SYNCING
+            conflicts.isNotEmpty() -> TopSyncIndicator.CONFLICT
+            hasUnsavedChanges -> TopSyncIndicator.UNSAVED
+            else -> TopSyncIndicator.SYNCED
+        }
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val settingsRepo = SettingsRepository(application)
+    private val localRepo = LocalNovelRepository(File(application.filesDir, "novels"))
+    private val webDavClient = WebDavClient()
+    private val syncEngine = WebDavSyncEngine(localRepo, webDavClient)
+    private val aiService = AiService()
+    private val undoRedoManager = UndoRedoManager()
+
+    private val _uiState = MutableStateFlow(MainUiState())
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    private var autoSaveJob: Job? = null
+    private var autoSyncJob: Job? = null
+    private var undoRecordJob: Job? = null
+    private var aiJob: Job? = null
+    private var bannerJob: Job? = null
+
+    private val timeFormatter = SimpleDateFormat("HH:mm", Locale.getDefault())
+
+    init {
+        viewModelScope.launch {
+            settingsRepo.settingsFlow.collect { loaded ->
+                _uiState.update { it.copy(settings = loaded) }
+            }
+        }
+        viewModelScope.launch {
+            initializeWorkspace()
+        }
+    }
+
+    private suspend fun initializeWorkspace() {
+        val starterPath = localRepo.ensureStarterWorkspaceIfEmpty()
+        val settings = settingsRepo.getSettings()
+        val tree = localRepo.loadTree()
+        val lastPath = settings.lastOpenedFilePath
+        val targetPath = when {
+            !lastPath.isNullOrBlank() && localRepo.fileExists(lastPath) -> lastPath
+            starterPath != null -> starterPath
+            else -> localRepo.listAllMarkdownFiles().firstOrNull()?.relativePath
+        }
+        _uiState.update { it.copy(tree = tree) }
+        if (targetPath != null) {
+            openFile(targetPath)
+        }
+        if (settings.webDav.enabled && settings.webDav.autoSyncEnabled && settings.webDav.serverUrl.isNotBlank()) {
+            syncAllWebDav(silent = true)
+        }
+    }
+
+    fun openFile(relativePath: String) {
+        viewModelScope.launch {
+            flushSaveNow()
+            val content = localRepo.readFile(relativePath)
+            undoRedoManager.reset(content, content.length)
+            _uiState.update {
+                it.copy(
+                    activeFilePath = relativePath,
+                    textFieldValue = TextFieldValue(text = content, selection = TextRange(content.length)),
+                    stats = TextStatistics.compute(content),
+                    canUndo = undoRedoManager.canUndo,
+                    canRedo = undoRedoManager.canRedo,
+                    hasUnsavedChanges = false
+                )
+            }
+            settingsRepo.updateSettings { it.copy(lastOpenedFilePath = relativePath) }
+        }
+    }
+
+    fun onEditorValueChange(incoming: TextFieldValue) {
+        val currentState = _uiState.value
+        val previous = currentState.textFieldValue
+        var finalValue = incoming
+
+        // Smooth auto-indent when user presses Enter (only if no active IME composition)
+        if (
+            currentState.settings.editor.autoIndentOnNewLine &&
+            incoming.composition == null &&
+            incoming.selection.collapsed &&
+            incoming.text.length == previous.text.length + 1
+        ) {
+            val insertedIndex = incoming.selection.start - 1
+            if (insertedIndex in incoming.text.indices && incoming.text[insertedIndex] == '\n') {
+                val prevLineStart = previous.text.lastIndexOf('\n', (insertedIndex - 1).coerceAtLeast(0))
+                    .let { if (it == -1) 0 else it + 1 }
+                val prevLine = previous.text.substring(prevLineStart, insertedIndex.coerceAtMost(previous.text.length))
+                val isMarkdownStructural = prevLine.trimStart().let {
+                    it.startsWith("#") || it.startsWith("-") || it.startsWith("*") || it.startsWith(">")
+                }
+                if (!isMarkdownStructural && prevLine.isNotBlank()) {
+                    val indent = MarkdownFormatter.FULL_WIDTH_INDENT
+                    val newText = incoming.text.substring(0, insertedIndex + 1) +
+                        indent +
+                        incoming.text.substring(insertedIndex + 1)
+                    val newCursor = insertedIndex + 1 + indent.length
+                    finalValue = incoming.copy(
+                        text = newText,
+                        selection = TextRange(newCursor)
+                    )
+                }
+            }
+        }
+
+        val textChanged = finalValue.text != previous.text
+        _uiState.update {
+            it.copy(
+                textFieldValue = finalValue,
+                stats = if (textChanged) TextStatistics.compute(finalValue.text) else it.stats,
+                hasUnsavedChanges = it.hasUnsavedChanges || textChanged
+            )
+        }
+
+        if (textChanged) {
+            scheduleUndoSnapshot(finalValue)
+            scheduleAutoSaveAndSync()
+        }
+    }
+
+    private fun scheduleUndoSnapshot(value: TextFieldValue) {
+        undoRecordJob?.cancel()
+        undoRecordJob = viewModelScope.launch {
+            delay(450)
+            undoRedoManager.record(
+                TextSnapshot(value.text, value.selection.start, value.selection.end)
+            )
+            _uiState.update {
+                it.copy(
+                    canUndo = undoRedoManager.canUndo,
+                    canRedo = undoRedoManager.canRedo
+                )
+            }
+        }
+    }
+
+    private fun scheduleAutoSaveAndSync() {
+        autoSaveJob?.cancel()
+        autoSaveJob = viewModelScope.launch {
+            delay(750)
+            flushSaveNow()
+        }
+
+        val webDav = _uiState.value.settings.webDav
+        if (webDav.enabled && webDav.autoSyncEnabled && webDav.serverUrl.isNotBlank()) {
+            autoSyncJob?.cancel()
+            autoSyncJob = viewModelScope.launch {
+                delay(5000)
+                syncActiveFileToWebDav()
+            }
+        }
+    }
+
+    private suspend fun flushSaveNow() {
+        val state = _uiState.value
+        val path = state.activeFilePath ?: return
+        if (!state.hasUnsavedChanges) return
+        localRepo.writeFile(path, state.textFieldValue.text)
+        val refreshedTree = localRepo.loadTree()
+        _uiState.update {
+            it.copy(
+                tree = refreshedTree,
+                hasUnsavedChanges = false
+            )
+        }
+    }
+
+    fun handleToolbarAction(action: QuickToolbarAction) {
+        when (action) {
+            QuickToolbarAction.Undo -> {
+                undoRecordJob?.cancel()
+                val snapshot = undoRedoManager.undo() ?: return
+                applySnapshot(snapshot)
+            }
+
+            QuickToolbarAction.Redo -> {
+                undoRecordJob?.cancel()
+                val snapshot = undoRedoManager.redo() ?: return
+                applySnapshot(snapshot)
+            }
+
+            QuickToolbarAction.OpenAi -> openAiSheet()
+
+            QuickToolbarAction.HideKeyboard -> Unit
+
+            is QuickToolbarAction.InsertPair -> {
+                applyEdit { text, start, end ->
+                    MarkdownFormatter.wrapOrInsertPair(text, start, end, action.prefix, action.suffix)
+                }
+            }
+
+            is QuickToolbarAction.InsertText -> {
+                applyEdit { text, start, end ->
+                    MarkdownFormatter.insertText(text, start, end, action.text)
+                }
+            }
+
+            is QuickToolbarAction.ToggleLinePrefix -> {
+                applyEdit { text, start, end ->
+                    MarkdownFormatter.toggleLinePrefix(text, start, end, action.prefix)
+                }
+            }
+
+            QuickToolbarAction.InsertIndentedParagraph -> {
+                applyEdit { text, start, end ->
+                    MarkdownFormatter.insertIndentedParagraph(text, start, end)
+                }
+            }
+
+            is QuickToolbarAction.MoveCursor -> {
+                val cur = _uiState.value.textFieldValue
+                val moved = MarkdownFormatter.moveCursor(cur.text, cur.selection.start, cur.selection.end, action.delta)
+                _uiState.update {
+                    it.copy(
+                        textFieldValue = cur.copy(selection = TextRange(moved.selectionStart, moved.selectionEnd))
+                    )
+                }
+            }
+        }
+    }
+
+    private fun applySnapshot(snapshot: TextSnapshot) {
+        val updated = TextFieldValue(
+            text = snapshot.text,
+            selection = TextRange(snapshot.selectionStart, snapshot.selectionEnd)
+        )
+        _uiState.update {
+            it.copy(
+                textFieldValue = updated,
+                stats = TextStatistics.compute(updated.text),
+                canUndo = undoRedoManager.canUndo,
+                canRedo = undoRedoManager.canRedo,
+                hasUnsavedChanges = true
+            )
+        }
+        scheduleAutoSaveAndSync()
+    }
+
+    private fun applyEdit(transform: (String, Int, Int) -> TextEditResult) {
+        val cur = _uiState.value.textFieldValue
+        undoRedoManager.record(TextSnapshot(cur.text, cur.selection.start, cur.selection.end))
+        val res = transform(cur.text, cur.selection.start, cur.selection.end)
+        undoRedoManager.record(TextSnapshot(res.text, res.selectionStart, res.selectionEnd))
+        val updated = TextFieldValue(
+            text = res.text,
+            selection = TextRange(res.selectionStart, res.selectionEnd)
+        )
+        _uiState.update {
+            it.copy(
+                textFieldValue = updated,
+                stats = TextStatistics.compute(res.text),
+                canUndo = undoRedoManager.canUndo,
+                canRedo = undoRedoManager.canRedo,
+                hasUnsavedChanges = true
+            )
+        }
+        scheduleAutoSaveAndSync()
+    }
+
+    fun insertAiTextAtCursor(content: String) {
+        val clean = content.trim()
+        if (clean.isEmpty()) return
+        val cur = _uiState.value.textFieldValue
+        val insertPos = maxOf(cur.selection.start, cur.selection.end)
+        val prefix = if (insertPos > 0 && cur.text.getOrNull(insertPos - 1) != '\n') "\n\n" else ""
+        applyEdit { text, _, _ ->
+            MarkdownFormatter.insertText(text, insertPos, insertPos, prefix + clean)
+        }
+        showTransientStatus("已插入至正文游標處")
+    }
+
+    fun replaceSelectionWithAiText(content: String) {
+        val clean = content.trim()
+        if (clean.isEmpty()) return
+        applyEdit { text, start, end ->
+            MarkdownFormatter.insertText(text, start, end, clean)
+        }
+        showTransientStatus("已替換選中段落")
+    }
+
+    fun createChapter(folderPath: String?, title: String) {
+        viewModelScope.launch {
+            runCatching {
+                flushSaveNow()
+                val newPath = localRepo.createChapter(folderPath, title)
+                val tree = localRepo.loadTree()
+                _uiState.update { it.copy(tree = tree) }
+                openFile(newPath)
+            }.onFailure { err ->
+                showTransientStatus(err.message ?: "建立章節失敗")
+            }
+        }
+    }
+
+    fun createFolder(parentPath: String?, name: String) {
+        viewModelScope.launch {
+            runCatching {
+                localRepo.createFolder(parentPath, name)
+                val tree = localRepo.loadTree()
+                _uiState.update { it.copy(tree = tree) }
+            }.onFailure { err ->
+                showTransientStatus(err.message ?: "建立資料夾失敗")
+            }
+        }
+    }
+
+    fun renameNode(relativePath: String, newName: String) {
+        viewModelScope.launch {
+            runCatching {
+                flushSaveNow()
+                val updatedPath = localRepo.renameNode(relativePath, newName)
+                val tree = localRepo.loadTree()
+                val currentActive = _uiState.value.activeFilePath
+                val remappedActive = when {
+                    currentActive == relativePath -> updatedPath
+                    currentActive != null && currentActive.startsWith("$relativePath/") ->
+                        updatedPath + currentActive.removePrefix(relativePath)
+                    else -> currentActive
+                }
+                _uiState.update { it.copy(tree = tree, activeFilePath = remappedActive) }
+            }.onFailure { err ->
+                showTransientStatus(err.message ?: "重新命名失敗")
+            }
+        }
+    }
+
+    fun deleteNode(relativePath: String) {
+        viewModelScope.launch {
+            runCatching {
+                localRepo.deleteNode(relativePath)
+                val webDav = _uiState.value.settings.webDav
+                if (webDav.enabled && webDav.serverUrl.isNotBlank()) {
+                    runCatching { webDavClient.deleteResource(webDav, relativePath) }
+                }
+                val tree = localRepo.loadTree()
+                val curActive = _uiState.value.activeFilePath
+                val activeWasDeleted = curActive == relativePath || (curActive != null && curActive.startsWith("$relativePath/"))
+                _uiState.update { it.copy(tree = tree) }
+                if (activeWasDeleted) {
+                    val nextFile = localRepo.listAllMarkdownFiles().firstOrNull()?.relativePath
+                    if (nextFile != null) {
+                        openFile(nextFile)
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                activeFilePath = null,
+                                textFieldValue = TextFieldValue(""),
+                                stats = TextStatistics.compute("")
+                            )
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                showTransientStatus(err.message ?: "刪除失敗")
+            }
+        }
+    }
+
+    fun syncAllWebDav(silent: Boolean = false) {
+        val config = _uiState.value.settings.webDav
+        if (!config.enabled || config.serverUrl.isBlank()) {
+            if (!silent) {
+                openSettings(initialTab = 1)
+            }
+            return
+        }
+        viewModelScope.launch {
+            if (_uiState.value.isSyncing) return@launch
+            flushSaveNow()
+            _uiState.update { it.copy(isSyncing = true) }
+            val summary = syncEngine.syncAll(config)
+            val tree = localRepo.loadTree()
+
+            // Reload active file if it was updated from remote without conflict
+            val activePath = _uiState.value.activeFilePath
+            if (activePath != null && summary.downloadedCount > 0 && summary.conflicts.none { it.relativePath == activePath }) {
+                val diskContent = localRepo.readFile(activePath)
+                if (diskContent != _uiState.value.textFieldValue.text) {
+                    undoRedoManager.reset(diskContent, diskContent.length)
+                    _uiState.update {
+                        it.copy(
+                            textFieldValue = TextFieldValue(diskContent, TextRange(diskContent.length)),
+                            stats = TextStatistics.compute(diskContent),
+                            hasUnsavedChanges = false
+                        )
+                    }
+                }
+            }
+
+            val stamp = timeFormatter.format(Date(summary.completedAt))
+            _uiState.update {
+                it.copy(
+                    tree = tree,
+                    isSyncing = false,
+                    lastSyncLabel = stamp,
+                    conflicts = summary.conflicts
+                )
+            }
+
+            if (!silent || summary.errors.isNotEmpty() || summary.conflicts.isNotEmpty()) {
+                val msg = when {
+                    summary.errors.isNotEmpty() -> "同步錯誤：${summary.errors.first()}"
+                    summary.conflicts.isNotEmpty() -> "發現 ${summary.conflicts.size} 個同步衝突，請處理"
+                    summary.uploadedCount == 0 && summary.downloadedCount == 0 -> "已是最新狀態"
+                    else -> "同步完成：上傳 ${summary.uploadedCount}，下載 ${summary.downloadedCount}"
+                }
+                showTransientStatus(msg)
+            }
+        }
+    }
+
+    private fun syncActiveFileToWebDav() {
+        val state = _uiState.value
+        val path = state.activeFilePath ?: return
+        val config = state.settings.webDav
+        if (!config.enabled || config.serverUrl.isBlank() || state.isSyncing) return
+
+        viewModelScope.launch {
+            flushSaveNow()
+            _uiState.update { it.copy(isSyncing = true) }
+            val result = syncEngine.syncSingleFile(config, path)
+            val tree = localRepo.loadTree()
+            result.onSuccess { conflict ->
+                val stamp = timeFormatter.format(Date())
+                _uiState.update {
+                    it.copy(
+                        tree = tree,
+                        isSyncing = false,
+                        lastSyncLabel = stamp,
+                        conflicts = if (conflict != null) (it.conflicts + conflict).distinctBy { c -> c.relativePath } else it.conflicts
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isSyncing = false) }
+                showTransientStatus("自動同步失敗：${err.message}")
+            }
+        }
+    }
+
+    fun resolveConflict(conflict: SyncConflict, resolution: ConflictResolution) {
+        val config = _uiState.value.settings.webDav
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncing = true) }
+            val res = syncEngine.resolveConflict(config, conflict, resolution)
+            val tree = localRepo.loadTree()
+            res.onSuccess { resultingContent ->
+                val isCurrent = _uiState.value.activeFilePath == conflict.relativePath
+                if (isCurrent) {
+                    undoRedoManager.reset(resultingContent, resultingContent.length)
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        tree = tree,
+                        isSyncing = false,
+                        conflicts = state.conflicts.filterNot { it.relativePath == conflict.relativePath },
+                        textFieldValue = if (isCurrent) {
+                            TextFieldValue(resultingContent, TextRange(resultingContent.length))
+                        } else {
+                            state.textFieldValue
+                        },
+                        stats = if (isCurrent) TextStatistics.compute(resultingContent) else state.stats,
+                        hasUnsavedChanges = false
+                    )
+                }
+                showTransientStatus("衝突已解決並同步")
+            }.onFailure { err ->
+                _uiState.update { it.copy(isSyncing = false) }
+                showTransientStatus("解決衝突失敗：${err.message}")
+            }
+        }
+    }
+
+    fun dismissCurrentConflict() {
+        _uiState.update { it.copy(conflicts = it.conflicts.drop(1)) }
+    }
+
+    // --- AI Assistant Actions ---
+
+    fun openAiSheet() {
+        val hasSel = _uiState.value.selectedText.isNotEmpty()
+        _uiState.update {
+            it.copy(
+                showAiSheet = true,
+                aiContextMode = if (hasSel) AiContextMode.SELECTED_TEXT else it.aiContextMode
+            )
+        }
+    }
+
+    fun closeAiSheet() {
+        _uiState.update { it.copy(showAiSheet = false) }
+    }
+
+    fun setAiContextMode(mode: AiContextMode) {
+        _uiState.update { it.copy(aiContextMode = mode) }
+    }
+
+    fun clearAiChat() {
+        stopAiGeneration()
+        _uiState.update { it.copy(chatMessages = emptyList()) }
+    }
+
+    fun stopAiGeneration() {
+        aiJob?.cancel()
+        aiJob = null
+        _uiState.update { state ->
+            state.copy(
+                isAiGenerating = false,
+                chatMessages = state.chatMessages.map { if (it.isStreaming) it.copy(isStreaming = false) else it }
+            )
+        }
+    }
+
+    fun sendAiMessage(userPrompt: String) {
+        val state = _uiState.value
+        if (state.isAiGenerating || userPrompt.isBlank()) return
+
+        val profile = state.settings.activeAiProfile
+        val historySnapshot = state.chatMessages.takeLast(12)
+        val userMessage = ChatMessage(role = ChatRole.USER, content = userPrompt)
+        val assistantPlaceholder = ChatMessage(role = ChatRole.ASSISTANT, content = "", isStreaming = true)
+
+        _uiState.update {
+            it.copy(
+                chatMessages = it.chatMessages + userMessage + assistantPlaceholder,
+                isAiGenerating = true
+            )
+        }
+
+        aiJob = viewModelScope.launch {
+            val acc = StringBuilder()
+            try {
+                aiService.streamChat(
+                    profile = profile,
+                    history = historySnapshot,
+                    userPrompt = userPrompt,
+                    chapterTitle = state.activeFileName.removeSuffix(".md"),
+                    chapterContent = state.textFieldValue.text,
+                    selectedText = state.selectedText,
+                    contextMode = state.aiContextMode
+                ).collect { chunk ->
+                    acc.append(chunk)
+                    val updatedText = acc.toString()
+                    _uiState.update { cur ->
+                        cur.copy(
+                            chatMessages = cur.chatMessages.map { msg ->
+                                if (msg.id == assistantPlaceholder.id) msg.copy(content = updatedText) else msg
+                            }
+                        )
+                    }
+                }
+
+                _uiState.update { cur ->
+                    cur.copy(
+                        isAiGenerating = false,
+                        chatMessages = cur.chatMessages.map { msg ->
+                            if (msg.id == assistantPlaceholder.id) msg.copy(isStreaming = false) else msg
+                        }
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _uiState.update { cur ->
+                    cur.copy(
+                        isAiGenerating = false,
+                        chatMessages = cur.chatMessages.map { msg ->
+                            if (msg.id == assistantPlaceholder.id) {
+                                msg.copy(isStreaming = false, error = e.message ?: "請求失敗")
+                            } else {
+                                msg
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    // --- UI Mode & Settings Actions ---
+
+    fun toggleFullscreen() {
+        _uiState.update { it.copy(isFullscreen = !it.isFullscreen) }
+    }
+
+    fun togglePreviewMode() {
+        _uiState.update { it.copy(isPreviewMode = !it.isPreviewMode) }
+    }
+
+    fun openSettings(initialTab: Int = 0) {
+        _uiState.update {
+            it.copy(
+                showSettings = true,
+                showAiSheet = false,
+                settingsInitialTab = initialTab,
+                webDavTestResult = null,
+                aiTestResult = null
+            )
+        }
+    }
+
+    fun closeSettings() {
+        _uiState.update { it.copy(showSettings = false) }
+    }
+
+    fun updateEditorSettings(editor: EditorSettings) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(editor = editor) }
+        }
+    }
+
+    fun updateWebDavConfig(config: WebDavConfig) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(webDav = config) }
+            showTransientStatus("WebDAV 設定已儲存")
+        }
+    }
+
+    fun testWebDavConnection(config: WebDavConfig) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingWebDav = true, webDavTestResult = null) }
+            val result = webDavClient.testConnection(config)
+            _uiState.update {
+                it.copy(
+                    isTestingWebDav = false,
+                    webDavTestResult = result.fold(
+                        onSuccess = { msg -> "✓ $msg" },
+                        onFailure = { err -> "✗ ${err.message}" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun selectAiProfile(profileId: String) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(activeAiProfileId = profileId) }
+        }
+    }
+
+    fun saveAiProfile(profile: AiProfile) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { current ->
+                val exists = current.aiProfiles.any { it.id == profile.id }
+                val updatedList = if (exists) {
+                    current.aiProfiles.map { if (it.id == profile.id) profile else it }
+                } else {
+                    current.aiProfiles + profile
+                }
+                current.copy(aiProfiles = updatedList, activeAiProfileId = profile.id)
+            }
+            showTransientStatus("AI 模型配置已儲存")
+        }
+    }
+
+    fun deleteAiProfile(profileId: String) {
+        viewModelScope.launch {
+            settingsRepo.updateSettings { current ->
+                val remaining = current.aiProfiles.filterNot { it.id == profileId }
+                if (remaining.isEmpty()) current
+                else current.copy(
+                    aiProfiles = remaining,
+                    activeAiProfileId = if (current.activeAiProfileId == profileId) remaining.first().id else current.activeAiProfileId
+                )
+            }
+        }
+    }
+
+    fun testAiProfile(profile: AiProfile) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingAi = true, aiTestResult = null) }
+            val res = aiService.testConnection(profile)
+            _uiState.update {
+                it.copy(
+                    isTestingAi = false,
+                    aiTestResult = res.fold(
+                        onSuccess = { msg -> "✓ $msg" },
+                        onFailure = { err -> "✗ ${err.message}" }
+                    )
+                )
+            }
+        }
+    }
+
+    private fun showTransientStatus(message: String) {
+        bannerJob?.cancel()
+        _uiState.update { it.copy(statusBanner = message) }
+        bannerJob = viewModelScope.launch {
+            delay(3200)
+            _uiState.update { it.copy(statusBanner = null) }
+        }
+    }
+}

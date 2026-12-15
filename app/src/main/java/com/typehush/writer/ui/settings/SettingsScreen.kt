@@ -1,0 +1,759 @@
+package com.typehush.writer.ui.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.typehush.writer.data.model.AiProfile
+import com.typehush.writer.data.model.AiProviderType
+import com.typehush.writer.data.model.AppSettings
+import com.typehush.writer.data.model.EditorFontFamily
+import com.typehush.writer.data.model.EditorSettings
+import com.typehush.writer.data.model.ReaderTheme
+import com.typehush.writer.data.model.WebDavConfig
+import com.typehush.writer.ui.theme.LocalTypeHushPalette
+import com.typehush.writer.ui.theme.toPalette
+import java.util.UUID
+import kotlin.math.roundToInt
+
+@Composable
+fun SettingsScreen(
+    settings: AppSettings,
+    initialTab: Int = 0,
+    isTestingWebDav: Boolean,
+    webDavTestResult: String?,
+    isTestingAi: Boolean,
+    aiTestResult: String?,
+    onBack: () -> Unit,
+    onUpdateEditor: (EditorSettings) -> Unit,
+    onUpdateWebDav: (WebDavConfig) -> Unit,
+    onTestWebDav: (WebDavConfig) -> Unit,
+    onSyncNow: () -> Unit,
+    onSelectAiProfile: (String) -> Unit,
+    onSaveAiProfile: (AiProfile) -> Unit,
+    onDeleteAiProfile: (String) -> Unit,
+    onTestAiProfile: (AiProfile) -> Unit
+) {
+    val palette = LocalTypeHushPalette.current
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.canvasBackground)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        // Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "返回",
+                    tint = palette.inkPrimary
+                )
+            }
+            Text(
+                text = "設定",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.inkPrimary,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "TypeHush v${com.typehush.writer.BuildConfig.VERSION_NAME}",
+                fontSize = 12.sp,
+                color = palette.inkSecondary,
+                modifier = Modifier.padding(end = 12.dp)
+            )
+        }
+
+        TabRow(
+            selectedTabIndex = selectedTab,
+            containerColor = palette.canvasBackground,
+            contentColor = palette.accent
+        ) {
+            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("外觀排版") })
+            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("WebDAV 同步") })
+            Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("AI 模型") })
+        }
+
+        HorizontalDivider(color = palette.divider)
+
+        when (selectedTab) {
+            0 -> AppearanceSettingsTab(
+                editor = settings.editor,
+                onUpdate = onUpdateEditor
+            )
+
+            1 -> WebDavSettingsTab(
+                config = settings.webDav,
+                isTesting = isTestingWebDav,
+                testResult = webDavTestResult,
+                onSave = onUpdateWebDav,
+                onTest = onTestWebDav,
+                onSyncNow = onSyncNow
+            )
+
+            2 -> AiSettingsTab(
+                profiles = settings.aiProfiles,
+                activeId = settings.activeAiProfileId,
+                isTesting = isTestingAi,
+                testResult = aiTestResult,
+                onSelect = onSelectAiProfile,
+                onSaveProfile = onSaveAiProfile,
+                onDeleteProfile = onDeleteAiProfile,
+                onTestProfile = onTestAiProfile
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppearanceSettingsTab(
+    editor: EditorSettings,
+    onUpdate: (EditorSettings) -> Unit
+) {
+    val palette = LocalTypeHushPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        SectionLabel("護眼閱讀主題")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ReaderTheme.entries.forEach { theme ->
+                val themePalette = theme.toPalette()
+                val isSelected = editor.theme == theme
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(themePalette.canvasBackground)
+                        .border(
+                            width = if (isSelected) 2.5.dp else 1.dp,
+                            color = if (isSelected) palette.accent else themePalette.divider,
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        .clickable { onUpdate(editor.copy(theme = theme)) }
+                        .padding(vertical = 12.dp, horizontal = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(themePalette.accent)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = theme.displayName,
+                        color = themePalette.inkPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        SectionLabel("字體風格")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            EditorFontFamily.entries.forEach { family ->
+                FilterChip(
+                    selected = editor.fontFamily == family,
+                    onClick = { onUpdate(editor.copy(fontFamily = family)) },
+                    label = { Text(family.displayName, fontSize = 13.sp) }
+                )
+            }
+        }
+
+        SectionLabel("字體大小：${editor.fontSizeSp.roundToInt()} sp")
+        Slider(
+            value = editor.fontSizeSp,
+            onValueChange = { onUpdate(editor.copy(fontSizeSp = it)) },
+            valueRange = 14f..26f
+        )
+
+        SectionLabel("行距倍數：${String.format("%.2f", editor.lineHeightMultiplier)}x")
+        Slider(
+            value = editor.lineHeightMultiplier,
+            onValueChange = { onUpdate(editor.copy(lineHeightMultiplier = it)) },
+            valueRange = 1.3f..2.2f
+        )
+
+        SectionLabel("左右邊距：${editor.horizontalPaddingDp.roundToInt()} dp")
+        Slider(
+            value = editor.horizontalPaddingDp,
+            onValueChange = { onUpdate(editor.copy(horizontalPaddingDp = it)) },
+            valueRange = 10f..40f
+        )
+
+        HorizontalDivider(color = palette.divider)
+
+        ToggleRow(
+            title = "換行自動段首縮排（　　）",
+            subtitle = "按下 Enter 換行時自動加入兩個全形中文空格",
+            checked = editor.autoIndentOnNewLine,
+            onCheckedChange = { onUpdate(editor.copy(autoIndentOnNewLine = it)) }
+        )
+
+        ToggleRow(
+            title = "打字機底部留白模式",
+            subtitle = "正文下方保留充裕捲動空間，讓視線常駐螢幕中段",
+            checked = editor.typewriterMode,
+            onCheckedChange = { onUpdate(editor.copy(typewriterMode = it)) }
+        )
+
+        ToggleRow(
+            title = "全屏模式顯示精簡字數",
+            subtitle = "於右上角半透明浮動膠囊中顯示當前章節字數",
+            checked = editor.showWordCountInFullscreen,
+            onCheckedChange = { onUpdate(editor.copy(showWordCountInFullscreen = it)) }
+        )
+    }
+}
+
+@Composable
+private fun WebDavSettingsTab(
+    config: WebDavConfig,
+    isTesting: Boolean,
+    testResult: String?,
+    onSave: (WebDavConfig) -> Unit,
+    onTest: (WebDavConfig) -> Unit,
+    onSyncNow: () -> Unit
+) {
+    val palette = LocalTypeHushPalette.current
+    var enabled by remember(config) { mutableStateOf(config.enabled) }
+    var serverUrl by remember(config) { mutableStateOf(config.serverUrl) }
+    var username by remember(config) { mutableStateOf(config.username) }
+    var password by remember(config) { mutableStateOf(config.password) }
+    var remoteRoot by remember(config) { mutableStateOf(config.remoteRootPath) }
+    var autoSync by remember(config) { mutableStateOf(config.autoSyncEnabled) }
+    var passwordVisible by remember { mutableStateOf(false) }
+
+    fun currentDraft() = WebDavConfig(
+        enabled = enabled,
+        serverUrl = serverUrl.trim(),
+        username = username.trim(),
+        password = password,
+        remoteRootPath = remoteRoot.trim().ifEmpty { "/Novels" },
+        autoSyncEnabled = autoSync
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        ToggleRow(
+            title = "啟用 WebDAV 雲端同步",
+            subtitle = "支援堅果雲、Nextcloud、OwnCloud、Alist 及家用 NAS",
+            checked = enabled,
+            onCheckedChange = {
+                enabled = it
+                onSave(currentDraft().copy(enabled = it))
+            }
+        )
+
+        OutlinedTextField(
+            value = serverUrl,
+            onValueChange = { serverUrl = it },
+            label = { Text("伺服器網址 (Server URL)") },
+            placeholder = { Text("例如 https://dav.jianguoyun.com/dav") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        OutlinedTextField(
+            value = remoteRoot,
+            onValueChange = { remoteRoot = it },
+            label = { Text("遠端小說目錄路徑") },
+            placeholder = { Text("/Novels") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        OutlinedTextField(
+            value = username,
+            onValueChange = { username = it },
+            label = { Text("帳號 (Username)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = { Text("密碼 / 應用專用密碼") },
+            singleLine = true,
+            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                    Icon(
+                        imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = "顯示/隱藏密碼"
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        ToggleRow(
+            title = "編輯停止後自動同步",
+            subtitle = "本地自動保存後約 5 秒於背景同步至 WebDAV（離線優先，失敗不影響本地手稿）",
+            checked = autoSync,
+            onCheckedChange = { autoSync = it }
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedButton(
+                enabled = !isTesting && serverUrl.isNotBlank(),
+                onClick = {
+                    val draft = currentDraft()
+                    onSave(draft)
+                    onTest(draft)
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                if (isTesting) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text("測試連接")
+            }
+
+            Button(
+                onClick = { onSave(currentDraft()) },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("儲存設定")
+            }
+        }
+
+        if (enabled && serverUrl.isNotBlank()) {
+            OutlinedButton(
+                onClick = {
+                    onSave(currentDraft())
+                    onSyncNow()
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("立即執行雙向全量同步")
+            }
+        }
+
+        if (!testResult.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = palette.surfaceElevated,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = testResult,
+                    color = palette.inkPrimary,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
+        Text(
+            text = "提示：若使用堅果雲，請在網頁版「安全選項」建立第三方應用專用密碼；所有憑證均以 Android Keystore AES-256-GCM 加密儲存於本機。",
+            color = palette.inkSecondary,
+            fontSize = 12.sp,
+            lineHeight = 18.sp
+        )
+    }
+}
+
+@Composable
+private fun AiSettingsTab(
+    profiles: List<AiProfile>,
+    activeId: String,
+    isTesting: Boolean,
+    testResult: String?,
+    onSelect: (String) -> Unit,
+    onSaveProfile: (AiProfile) -> Unit,
+    onDeleteProfile: (String) -> Unit,
+    onTestProfile: (AiProfile) -> Unit
+) {
+    val palette = LocalTypeHushPalette.current
+    var editingProfile by remember { mutableStateOf<AiProfile?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SectionLabel("已配置的 AI 模型（點擊切換啟用）")
+            TextButton(
+                onClick = {
+                    editingProfile = AiProfile(
+                        id = UUID.randomUUID().toString(),
+                        name = "自訂 AI 模型",
+                        providerType = AiProviderType.OPENAI_COMPATIBLE,
+                        baseUrl = "https://api.openai.com/v1",
+                        apiKey = "",
+                        modelName = "gpt-4o-mini"
+                    )
+                }
+            ) {
+                Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("新增配置")
+            }
+        }
+
+        profiles.forEach { profile ->
+            val isActive = profile.id == activeId
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isActive) palette.accentSoft else palette.surfaceElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = if (isActive) 1.5.dp else 0.8.dp,
+                        color = if (isActive) palette.accent else palette.divider,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .clickable { onSelect(profile.id) }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (isActive) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "目前啟用",
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = profile.name,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                color = palette.inkPrimary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "${profile.providerType.displayName} · ${profile.modelName}",
+                            fontSize = 12.sp,
+                            color = palette.inkSecondary
+                        )
+                        Text(
+                            text = if (profile.apiKey.isBlank()) "尚未設定 API Key" else "API Key 已加密儲存",
+                            fontSize = 11.sp,
+                            color = if (profile.apiKey.isBlank()) palette.accent else palette.inkSecondary
+                        )
+                    }
+
+                    IconButton(onClick = { editingProfile = profile }) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "編輯", tint = palette.inkPrimary)
+                    }
+                    if (profiles.size > 1) {
+                        IconButton(onClick = { onDeleteProfile(profile.id) }) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "刪除", tint = palette.inkSecondary)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!testResult.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = palette.surfaceElevated,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = testResult,
+                    color = palette.inkPrimary,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+    }
+
+    editingProfile?.let { target ->
+        AiProfileEditorDialog(
+            initial = target,
+            isTesting = isTesting,
+            onDismiss = { editingProfile = null },
+            onTest = onTestProfile,
+            onSave = { updated ->
+                onSaveProfile(updated)
+                editingProfile = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun AiProfileEditorDialog(
+    initial: AiProfile,
+    isTesting: Boolean,
+    onDismiss: () -> Unit,
+    onTest: (AiProfile) -> Unit,
+    onSave: (AiProfile) -> Unit
+) {
+    var name by remember { mutableStateOf(initial.name) }
+    var providerType by remember { mutableStateOf(initial.providerType) }
+    var baseUrl by remember { mutableStateOf(initial.baseUrl) }
+    var apiKey by remember { mutableStateOf(initial.apiKey) }
+    var modelName by remember { mutableStateOf(initial.modelName) }
+    var systemPrompt by remember { mutableStateOf(initial.systemPrompt) }
+    var temperature by remember { mutableFloatStateOf(initial.temperature) }
+    var keyVisible by remember { mutableStateOf(false) }
+
+    fun draft() = initial.copy(
+        name = name.trim().ifEmpty { modelName.trim() },
+        providerType = providerType,
+        baseUrl = baseUrl.trim(),
+        apiKey = apiKey.trim(),
+        modelName = modelName.trim(),
+        systemPrompt = systemPrompt.trim(),
+        temperature = temperature
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("編輯 AI 模型配置", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AiProviderType.entries.forEach { type ->
+                        FilterChip(
+                            selected = providerType == type,
+                            onClick = {
+                                providerType = type
+                                if (type == AiProviderType.GEMINI && !baseUrl.contains("googleapis")) {
+                                    baseUrl = "https://generativelanguage.googleapis.com"
+                                    if (modelName.isBlank() || modelName.contains("deepseek")) {
+                                        modelName = "gemini-2.5-flash"
+                                    }
+                                } else if (type == AiProviderType.OPENAI_COMPATIBLE && baseUrl.contains("googleapis")) {
+                                    baseUrl = "https://api.deepseek.com/v1"
+                                    modelName = "deepseek-chat"
+                                }
+                            },
+                            label = { Text(if (type == AiProviderType.GEMINI) "Gemini 原生" else "OpenAI 兼容", fontSize = 12.sp) }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("顯示名稱") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = { baseUrl = it },
+                    label = { Text("API Base URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = modelName,
+                    onValueChange = { modelName = it },
+                    label = { Text("模型名稱（如 gemini-2.5-flash / deepseek-chat）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text("API Key") },
+                    singleLine = true,
+                    visualTransformation = if (keyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { keyVisible = !keyVisible }) {
+                            Icon(
+                                imageVector = if (keyVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = null
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text(
+                    text = "創意度 Temperature：${String.format("%.2f", temperature)}",
+                    fontSize = 12.sp
+                )
+                Slider(
+                    value = temperature,
+                    onValueChange = { temperature = it },
+                    valueRange = 0f..1.5f
+                )
+
+                OutlinedTextField(
+                    value = systemPrompt,
+                    onValueChange = { systemPrompt = it },
+                    label = { Text("小說寫作系統提示詞 (System Prompt)") },
+                    minLines = 3,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedButton(
+                    enabled = !isTesting && modelName.isNotBlank(),
+                    onClick = { onTest(draft()) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isTesting) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    Text("測試此模型連線")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = modelName.isNotBlank(),
+                onClick = { onSave(draft()) }
+            ) {
+                Text("儲存", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        }
+    )
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    val palette = LocalTypeHushPalette.current
+    Text(
+        text = text,
+        color = palette.inkSecondary,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold
+    )
+}
+
+@Composable
+private fun ToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val palette = LocalTypeHushPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, color = palette.inkPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(text = subtitle, color = palette.inkSecondary, fontSize = 12.sp, lineHeight = 17.sp)
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
