@@ -9,6 +9,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.ByteArrayInputStream
@@ -51,13 +52,14 @@ class WebDavClient(
 
     suspend fun testConnection(config: WebDavConfig): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val rootUrl = buildRemoteUrl(config, "")
+            val rootUrl = buildRemoteUrl(config, "", trailingSlash = true)
+            val client = clientFor(config)
             val request = baseRequestBuilder(rootUrl, config)
                 .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML_MEDIA_TYPE))
                 .header("Depth", "0")
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            client.newCall(request).execute().use { response ->
                 when (response.code) {
                     in 200..299 -> "連接成功（HTTP ${response.code}）"
                     404 -> {
@@ -65,8 +67,26 @@ class WebDavClient(
                         ensureDirectoryHierarchy(config, "")
                         "連接成功，並已建立遠端目錄 ${config.remoteRootPath}"
                     }
-                    401, 403 -> throw IOException("認證失敗（HTTP ${response.code}），請檢查帳號與應用專用密碼")
-                    else -> throw IOException("伺服器回應異常（HTTP ${response.code} ${response.message}）")
+                    401 -> {
+                        val user = sanitizeCredential(config.username)
+                        val pass = sanitizeCredential(config.password)
+                        val detail = when {
+                            user.isEmpty() || pass.isEmpty() -> "帳號或密碼為空"
+                            rootUrl.contains("dav.jianguoyun.com", ignoreCase = true) ->
+                                "請確認帳號為堅果雲註冊郵箱、密碼為網頁版生成的「應用專用密碼」（非登入密碼），且無多餘空白；請求網址：$rootUrl"
+                            else -> "請檢查帳號與應用專用密碼；請求網址：$rootUrl"
+                        }
+                        throw IOException("認證失敗（HTTP 401）：$detail")
+                    }
+                    403 -> {
+                        val hint = if (rootUrl.contains("dav.jianguoyun.com", ignoreCase = true)) {
+                            "堅果雲拒絕存取（可能是遠端目錄權限、免費版頻率/流量限制，或需先於網頁端建立該目錄）；請求網址：$rootUrl"
+                        } else {
+                            "權限不足或目錄禁止存取；請求網址：$rootUrl"
+                        }
+                        throw IOException("拒絕存取（HTTP 403）：$hint")
+                    }
+                    else -> throw IOException("伺服器回應異常（HTTP ${response.code} ${response.message}）；請求網址：$rootUrl")
                 }
             }
         }
@@ -102,7 +122,7 @@ class WebDavClient(
                 .header("Depth", "1")
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            clientFor(config).newCall(request).execute().use { response ->
                 if (response.code == 404) {
                     return@withContext emptyList()
                 }
@@ -121,7 +141,7 @@ class WebDavClient(
                 .get()
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
+            clientFor(config).newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     throw IOException("下載失敗（HTTP ${response.code}）：$relativePath")
                 }
@@ -149,7 +169,7 @@ class WebDavClient(
             .put(content.toRequestBody(MARKDOWN_MEDIA_TYPE))
             .build()
 
-        httpClient.newCall(request).execute().use { response ->
+        clientFor(config).newCall(request).execute().use { response ->
             if (response.code !in 200..299) {
                 throw IOException("上傳失敗（HTTP ${response.code}）：$relativePath")
             }
@@ -166,8 +186,8 @@ class WebDavClient(
             val rootPathSegments = config.remoteRootPath.trim('/').split('/').filter { it.isNotBlank() }
             val extraSegments = relativeDir.trim('/').split('/').filter { it.isNotBlank() }
 
-            val baseServer = config.serverUrl.trim().trimEnd('/')
-            require(baseServer.isNotBlank()) { "請先填寫 WebDAV 伺服器網址" }
+            val baseServer = normalizeServerUrl(config.serverUrl)
+            val client = clientFor(config)
 
             var currentPath = ""
             for (segment in rootPathSegments + extraSegments) {
@@ -177,12 +197,19 @@ class WebDavClient(
                 val mkcolRequest = baseRequestBuilder(targetUrl, config)
                     .method("MKCOL", ByteArray(0).toRequestBody(null))
                     .build()
-                httpClient.newCall(mkcolRequest).execute().use { response ->
+                client.newCall(mkcolRequest).execute().use { response ->
                     // 201 Created, 405 Method Not Allowed (already exists), 301/409 (already exists on some servers)
-                    if (response.code !in listOf(200, 201, 204, 301, 405, 409)) {
-                        if (response.code == 401 || response.code == 403) {
-                            throw IOException("建立遠端目錄失敗（HTTP ${response.code}）：權限不足")
+                    when (response.code) {
+                        200, 201, 204, 301, 405, 409 -> Unit
+                        401 -> throw IOException("建立遠端目錄失敗（HTTP 401）：認證失敗，請檢查帳號與應用專用密碼")
+                        403 -> {
+                            // Some WebDAV servers (including Jianguoyun) return 403 on MKCOL for an existing folder.
+                            // Verify with PROPFIND Depth: 0 before reporting a permission error.
+                            if (!directoryExists(client, targetUrl, config)) {
+                                throw IOException("建立遠端目錄失敗（HTTP 403）：權限不足（$targetUrl）")
+                            }
                         }
+                        else -> Unit
                     }
                 }
             }
@@ -193,11 +220,39 @@ class WebDavClient(
         val request = baseRequestBuilder(url, config)
             .delete()
             .build()
-        httpClient.newCall(request).execute().use { response ->
+        clientFor(config).newCall(request).execute().use { response ->
             if (response.code !in listOf(200, 202, 204, 404)) {
                 throw IOException("刪除遠端檔案失敗（HTTP ${response.code}）：$relativePath")
             }
         }
+    }
+
+    internal fun normalizeServerUrl(rawUrl: String): String {
+        var url = sanitizeCredential(rawUrl).trimEnd('/')
+        require(url.isNotBlank()) { "請先填寫 WebDAV 伺服器網址" }
+        if (url.contains("://")) {
+            require(
+                url.startsWith("http://", ignoreCase = true) ||
+                    url.startsWith("https://", ignoreCase = true)
+            ) {
+                "WebDAV 伺服器網址需以 http:// 或 https:// 開頭"
+            }
+        } else {
+            url = "https://$url"
+        }
+        val parsed = url.toHttpUrlOrNull()
+            ?: throw IllegalArgumentException("WebDAV 伺服器網址格式無效：$rawUrl")
+        if (parsed.host.equals("dav.jianguoyun.com", ignoreCase = true)) {
+            val normalizedBuilder = parsed.newBuilder().scheme("https")
+            if (parsed.port == 80) {
+                normalizedBuilder.port(443)
+            }
+            if (parsed.encodedPath == "/" || parsed.encodedPath.isBlank()) {
+                normalizedBuilder.encodedPath("/dav")
+            }
+            return normalizedBuilder.build().toString().trimEnd('/')
+        }
+        return parsed.toString().trimEnd('/')
     }
 
     internal fun buildRemoteUrl(
@@ -205,10 +260,7 @@ class WebDavClient(
         relativePath: String,
         trailingSlash: Boolean = false
     ): String {
-        val baseServer = config.serverUrl.trim().trimEnd('/')
-        require(baseServer.startsWith("http://") || baseServer.startsWith("https://")) {
-            "WebDAV 伺服器網址需以 http:// 或 https:// 開頭"
-        }
+        val baseServer = normalizeServerUrl(config.serverUrl)
         val combinedParts = buildList {
             config.remoteRootPath.trim('/').split('/').filter { it.isNotBlank() }.forEach { add(it) }
             relativePath.trim('/').split('/').filter { it.isNotBlank() }.forEach { add(it) }
@@ -287,7 +339,9 @@ class WebDavClient(
     }
 
     private fun extractBasePath(config: WebDavConfig): String {
-        val serverUrl = config.serverUrl.trim().toHttpUrlOrNull()
+        val normalized = runCatching { normalizeServerUrl(config.serverUrl) }
+            .getOrDefault(config.serverUrl.trim())
+        val serverUrl = normalized.toHttpUrlOrNull()
         val serverPath = serverUrl?.encodedPath
             ?.split('/')
             ?.filter { it.isNotBlank() }
@@ -317,11 +371,56 @@ class WebDavClient(
         val builder = Request.Builder()
             .url(url)
             .header("User-Agent", "TypeHush-Android/1.0")
-        if (config.username.isNotBlank() || config.password.isNotBlank()) {
-            builder.header("Authorization", Credentials.basic(config.username, config.password, Charsets.UTF_8))
+        buildBasicCredential(config)?.let { credential ->
+            builder.header("Authorization", credential)
         }
         return builder
     }
+
+    private fun clientFor(config: WebDavConfig): OkHttpClient {
+        val credential = buildBasicCredential(config) ?: return httpClient
+        return httpClient.newBuilder()
+            .authenticator { _, response ->
+                // Re-apply Basic auth if a redirect (e.g. HTTP -> HTTPS) stripped the Authorization header,
+                // while preventing infinite retry loops when credentials are genuinely rejected.
+                if (authFailureCount(response) >= 2) return@authenticator null
+                if (response.request.header("Authorization") == credential) return@authenticator null
+                response.request.newBuilder()
+                    .header("Authorization", credential)
+                    .build()
+            }
+            .build()
+    }
+
+    private fun directoryExists(client: OkHttpClient, url: String, config: WebDavConfig): Boolean {
+        val probeRequest = baseRequestBuilder(url, config)
+            .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML_MEDIA_TYPE))
+            .header("Depth", "0")
+            .build()
+        return runCatching {
+            client.newCall(probeRequest).execute().use { it.code in 200..299 }
+        }.getOrDefault(false)
+    }
+
+    private fun buildBasicCredential(config: WebDavConfig): String? {
+        val user = sanitizeCredential(config.username)
+        val pass = sanitizeCredential(config.password)
+        if (user.isEmpty() && pass.isEmpty()) return null
+        return Credentials.basic(user, pass, Charsets.UTF_8)
+    }
+
+    private fun authFailureCount(response: Response): Int {
+        var count = 0
+        var current: Response? = response
+        while (current != null) {
+            if (current.code == 401) count++
+            current = current.priorResponse
+        }
+        return count
+    }
+
+    private fun sanitizeCredential(value: String): String =
+        value.trim { it <= ' ' || it == '\u00A0' || it == '\u200B' || it == '\uFEFF' }
 
     private fun findElementsByLocalName(parent: Element, localName: String): List<Element> {
         val result = mutableListOf<Element>()

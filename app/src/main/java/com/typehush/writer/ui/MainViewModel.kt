@@ -698,6 +698,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateWebDavConfig(config: WebDavConfig) {
+        _uiState.update { it.copy(settings = it.settings.copy(webDav = config)) }
         viewModelScope.launch {
             settingsRepo.updateSettings { it.copy(webDav = config) }
             showTransientStatus("WebDAV 設定已儲存")

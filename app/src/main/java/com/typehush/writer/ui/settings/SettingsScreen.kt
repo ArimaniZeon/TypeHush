@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -55,6 +56,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -298,12 +301,15 @@ private fun WebDavSettingsTab(
     var autoSync by remember(config) { mutableStateOf(config.autoSyncEnabled) }
     var passwordVisible by remember { mutableStateOf(false) }
 
+    fun sanitizeInput(raw: String): String =
+        raw.trim { it <= ' ' || it == '\u00A0' || it == '\u200B' || it == '\uFEFF' }
+
     fun currentDraft() = WebDavConfig(
         enabled = enabled,
-        serverUrl = serverUrl.trim(),
-        username = username.trim(),
-        password = password,
-        remoteRootPath = remoteRoot.trim().ifEmpty { "/Novels" },
+        serverUrl = sanitizeInput(serverUrl),
+        username = sanitizeInput(username),
+        password = sanitizeInput(password),
+        remoteRootPath = sanitizeInput(remoteRoot).ifEmpty { "/Novels" },
         autoSyncEnabled = autoSync
     )
 
@@ -330,6 +336,11 @@ private fun WebDavSettingsTab(
             label = { Text("伺服器網址 (Server URL)") },
             placeholder = { Text("例如 https://dav.jianguoyun.com/dav") },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Uri
+            ),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -339,6 +350,11 @@ private fun WebDavSettingsTab(
             label = { Text("遠端小說目錄路徑") },
             placeholder = { Text("/Novels") },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Uri
+            ),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -347,6 +363,11 @@ private fun WebDavSettingsTab(
             onValueChange = { username = it },
             label = { Text("帳號 (Username)") },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Email
+            ),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -355,6 +376,11 @@ private fun WebDavSettingsTab(
             onValueChange = { password = it },
             label = { Text("密碼 / 應用專用密碼") },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Password
+            ),
             visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
                 IconButton(onClick = { passwordVisible = !passwordVisible }) {
