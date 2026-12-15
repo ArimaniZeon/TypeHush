@@ -52,44 +52,95 @@ class WebDavClient(
 
     suspend fun testConnection(config: WebDavConfig): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val rootUrl = buildRemoteUrl(config, "", trailingSlash = true)
+            val baseServer = normalizeServerUrl(config.serverUrl)
+            val serverRootUrl = "$baseServer/"
             val client = clientFor(config)
-            val request = baseRequestBuilder(rootUrl, config)
+
+            // Step 1: Always verify connectivity & authentication against the server root first
+            val rootProbeReq = baseRequestBuilder(serverRootUrl, config)
                 .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML_MEDIA_TYPE))
                 .header("Depth", "0")
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            val serverStatusCode = client.newCall(rootProbeReq).execute().use { response ->
                 when (response.code) {
-                    in 200..299 -> "連接成功（HTTP ${response.code}）"
+                    in 200..299 -> response.code
+                    401 -> throw buildAuthError(config, serverRootUrl, response)
+                    403 -> throw IOException(
+                        "根目錄拒絕存取（HTTP 403）：可能是頻率／流量限制或權限不足；請求網址：$serverRootUrl"
+                    )
+                    else -> throw IOException(
+                        "伺服器回應異常（HTTP ${response.code} ${response.message}）；請求網址：$serverRootUrl"
+                    )
+                }
+            }
+
+            // Step 2: If remoteRootPath is root ("/" or blank), succeed directly without MKCOL
+            val cleanedRoot = config.remoteRootPath.trim().trim('/')
+            if (cleanedRoot.isEmpty()) {
+                val topFolders = runCatching {
+                    listDirectory(config.copy(remoteRootPath = "/"), "")
+                        .filter { it.isDirectory }
+                        .map { it.relativePath }
+                }.getOrDefault(emptyList())
+
+                val folderHint = if (topFolders.isNotEmpty()) {
+                    "\n偵測到根目錄資料夾：${topFolders.take(8).joinToString("、")}"
+                } else {
+                    ""
+                }
+                return@runCatching "連接成功（HTTP $serverStatusCode）：已連至根目錄 $serverRootUrl$folderHint"
+            }
+
+            // Step 3: Verify or create the configured remote subfolder
+            val targetUrl = buildRemoteUrl(config, "", trailingSlash = true)
+            val subProbeReq = baseRequestBuilder(targetUrl, config)
+                .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML_MEDIA_TYPE))
+                .header("Depth", "0")
+                .build()
+
+            client.newCall(subProbeReq).execute().use { response ->
+                when (response.code) {
+                    in 200..299 -> "連接成功（HTTP ${response.code}）：$targetUrl"
                     404 -> {
-                        // Try creating the configured root folder automatically
-                        ensureDirectoryHierarchy(config, "")
-                        "連接成功，並已建立遠端目錄 ${config.remoteRootPath}"
-                    }
-                    401 -> {
-                        val user = sanitizeCredential(config.username)
-                        val pass = sanitizeCredential(config.password)
-                        val detail = when {
-                            user.isEmpty() || pass.isEmpty() -> "帳號或密碼為空"
-                            rootUrl.contains("dav.jianguoyun.com", ignoreCase = true) ->
-                                "請確認帳號為堅果雲註冊郵箱、密碼為網頁版生成的「應用專用密碼」（非登入密碼），且無多餘空白；請求網址：$rootUrl"
-                            else -> "請檢查帳號與應用專用密碼；請求網址：$rootUrl"
+                        try {
+                            ensureDirectoryHierarchy(config, "")
+                            "連接成功，並已建立遠端目錄 /${cleanedRoot}"
+                        } catch (e: IOException) {
+                            val isJianguoyun = targetUrl.contains("dav.jianguoyun.com", ignoreCase = true)
+                            val extra = if (isJianguoyun) {
+                                "（帳號認證已通過，但堅果雲 /dav/ 根目錄通常禁止直接建立頂層資料夾，請改填既有目錄如 /我的坚果云/Novels，或先填 / 連至根目錄）"
+                            } else {
+                                "（帳號認證已通過，但無法自動建立此目錄，請先手動建立或改填 /）"
+                            }
+                            throw IOException("${e.message}$extra", e)
                         }
-                        throw IOException("認證失敗（HTTP 401）：$detail")
                     }
-                    403 -> {
-                        val hint = if (rootUrl.contains("dav.jianguoyun.com", ignoreCase = true)) {
-                            "堅果雲拒絕存取（可能是遠端目錄權限、免費版頻率/流量限制，或需先於網頁端建立該目錄）；請求網址：$rootUrl"
-                        } else {
-                            "權限不足或目錄禁止存取；請求網址：$rootUrl"
-                        }
-                        throw IOException("拒絕存取（HTTP 403）：$hint")
-                    }
-                    else -> throw IOException("伺服器回應異常（HTTP ${response.code} ${response.message}）；請求網址：$rootUrl")
+                    401 -> throw buildAuthError(config, targetUrl, response)
+                    403 -> throw IOException(
+                        "帳號認證已通過，但目標目錄拒絕存取（HTTP 403）；請求網址：$targetUrl"
+                    )
+                    else -> throw IOException(
+                        "目標目錄回應異常（HTTP ${response.code} ${response.message}）；請求網址：$targetUrl"
+                    )
                 }
             }
         }
+    }
+
+    private fun buildAuthError(config: WebDavConfig, url: String, response: Response): IOException {
+        val user = sanitizeCredential(config.username)
+        val pass = sanitizeCredential(config.password)
+        val wwwAuth = response.header("WWW-Authenticate")?.takeIf { it.isNotBlank() }
+        val diag = "帳號=${user.ifEmpty { "(空)" }}，密碼長度=${pass.length}，請求網址=$url" +
+            (if (wwwAuth != null) "，伺服器回應=$wwwAuth" else "")
+        val hint = when {
+            user.isEmpty() || pass.isEmpty() -> "帳號或密碼為空"
+            url.contains("dav.jianguoyun.com", ignoreCase = true) ->
+                "請確認帳號為堅果雲註冊郵箱、密碼為網頁版生成的「應用專用密碼」（非登入密碼）"
+            else -> "請檢查帳號與應用專用密碼"
+        }
+        return IOException("認證失敗（HTTP 401）：$hint（$diag）")
     }
 
     suspend fun listAllResourcesRecursively(config: WebDavConfig): List<WebDavResource> = withContext(Dispatchers.IO) {

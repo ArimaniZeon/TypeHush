@@ -309,7 +309,7 @@ private fun WebDavSettingsTab(
         serverUrl = sanitizeInput(serverUrl),
         username = sanitizeInput(username),
         password = sanitizeInput(password),
-        remoteRootPath = sanitizeInput(remoteRoot).ifEmpty { "/Novels" },
+        remoteRootPath = sanitizeInput(remoteRoot).ifEmpty { "/" },
         autoSyncEnabled = autoSync
     )
 
@@ -347,8 +347,8 @@ private fun WebDavSettingsTab(
         OutlinedTextField(
             value = remoteRoot,
             onValueChange = { remoteRoot = it },
-            label = { Text("遠端小說目錄路徑") },
-            placeholder = { Text("/Novels") },
+            label = { Text("遠端小說目錄路徑（留空或 / 連至根目錄）") },
+            placeholder = { Text("例如 / 或 /我的坚果云/Novels") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.None,

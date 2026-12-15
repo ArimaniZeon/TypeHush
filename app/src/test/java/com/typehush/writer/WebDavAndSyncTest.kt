@@ -285,4 +285,90 @@ class WebDavAndSyncTest {
             strictServer.shutdown()
         }
     }
+
+    @Test
+    fun `testConnection succeeds directly on root directory and lists top-level folders`() = runTest {
+        val rootServer = MockWebServer()
+        try {
+            rootServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val depth = request.getHeader("Depth") ?: "0"
+                    return when {
+                        request.method == "PROPFIND" && request.path == "/dav/" && depth == "0" ->
+                            MockResponse().setResponseCode(207).setBody(
+                                """<?xml version="1.0" encoding="UTF-8"?><d:multistatus xmlns:d="DAV:">
+                                  <d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+                                </d:multistatus>"""
+                            )
+                        request.method == "PROPFIND" && request.path == "/dav/" && depth == "1" ->
+                            MockResponse().setResponseCode(207).setBody(
+                                """<?xml version="1.0" encoding="UTF-8"?><d:multistatus xmlns:d="DAV:">
+                                  <d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+                                  <d:response><d:href>/dav/%e6%88%91%e7%9a%84%e5%9d%9a%e6%9e%9c%e4%ba%91/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+                                  <d:response><d:href>/dav/My%20Books/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+                                </d:multistatus>"""
+                            )
+                        else -> MockResponse().setResponseCode(403)
+                    }
+                }
+            }
+            rootServer.start()
+
+            val client = WebDavClient()
+            val config = WebDavConfig(
+                enabled = true,
+                serverUrl = rootServer.url("/dav/").toString(),
+                username = "author@example.com",
+                password = "apppassword",
+                remoteRootPath = "/"
+            )
+
+            val result = client.testConnection(config)
+            assertTrue("Expected root connection success, got: ${result.exceptionOrNull()}", result.isSuccess)
+            val msg = result.getOrThrow()
+            assertTrue(msg.contains("我的坚果云"))
+            assertTrue(msg.contains("My Books"))
+        } finally {
+            rootServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `testConnection explains auth succeeded when top-level MKCOL returns 403`() = runTest {
+        val readOnlyRootServer = MockWebServer()
+        try {
+            readOnlyRootServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    return when {
+                        request.method == "PROPFIND" && request.path == "/dav/" ->
+                            MockResponse().setResponseCode(207).setBody(
+                                """<?xml version="1.0" encoding="UTF-8"?><d:multistatus xmlns:d="DAV:"></d:multistatus>"""
+                            )
+                        request.method == "PROPFIND" && request.path == "/dav/Novels/" ->
+                            MockResponse().setResponseCode(404)
+                        request.method == "MKCOL" ->
+                            MockResponse().setResponseCode(403)
+                        else -> MockResponse().setResponseCode(405)
+                    }
+                }
+            }
+            readOnlyRootServer.start()
+
+            val client = WebDavClient()
+            val config = WebDavConfig(
+                enabled = true,
+                serverUrl = readOnlyRootServer.url("/dav/").toString(),
+                username = "author@example.com",
+                password = "apppassword",
+                remoteRootPath = "/Novels"
+            )
+
+            val result = client.testConnection(config)
+            assertTrue(result.isFailure)
+            val errMsg = result.exceptionOrNull()?.message.orEmpty()
+            assertTrue("Expected auth-passed hint in: $errMsg", errMsg.contains("帳號認證已通過"))
+        } finally {
+            readOnlyRootServer.shutdown()
+        }
+    }
 }

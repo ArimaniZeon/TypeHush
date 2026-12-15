@@ -28,11 +28,14 @@ object CryptoHelper {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, secretKey)
             val iv = cipher.iv
+            if (iv == null || iv.size != IV_LENGTH_BYTES) return plainText
             val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
             val combined = ByteArray(iv.size + encrypted.size)
             System.arraycopy(iv, 0, combined, 0, iv.size)
             System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
-            PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
+            val encoded = PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
+            // Verify round-trip decryption so a broken Keystore can never silently wipe credentials
+            if (decrypt(encoded) == plainText) encoded else plainText
         }.getOrElse {
             plainText
         }

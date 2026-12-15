@@ -35,7 +35,7 @@ data class WebDavConfig(
     val serverUrl: String = "",
     val username: String = "",
     val password: String = "",
-    val remoteRootPath: String = "/Novels",
+    val remoteRootPath: String = "/",
     val autoSyncEnabled: Boolean = true
 )
 
