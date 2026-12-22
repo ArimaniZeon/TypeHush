@@ -93,12 +93,20 @@ data class AiProfile(
 }
 
 @Serializable
+data class UpdateConfig(
+    val autoCheckOnStartup: Boolean = true,
+    val githubToken: String = "",
+    val ignoredVersion: String = ""
+)
+
+@Serializable
 data class AppSettings(
     val editor: EditorSettings = EditorSettings(),
     val webDav: WebDavConfig = WebDavConfig(),
     val aiProfiles: List<AiProfile> = AiProfile.defaultProfiles(),
     val activeAiProfileId: String = "gemini-2.5-flash",
-    val lastOpenedFilePath: String? = null
+    val lastOpenedFilePath: String? = null,
+    val update: UpdateConfig = UpdateConfig()
 ) {
     val activeAiProfile: AiProfile
         get() = aiProfiles.firstOrNull { it.id == activeAiProfileId }

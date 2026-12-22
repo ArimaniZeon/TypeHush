@@ -60,7 +60,10 @@ class SettingsRepository(private val context: Context) {
             ),
             aiProfiles = settings.aiProfiles.map { profile ->
                 profile.copy(apiKey = CryptoHelper.encrypt(profile.apiKey))
-            }
+            },
+            update = settings.update.copy(
+                githubToken = CryptoHelper.encrypt(settings.update.githubToken)
+            )
         )
     }
 
@@ -71,7 +74,10 @@ class SettingsRepository(private val context: Context) {
             ),
             aiProfiles = settings.aiProfiles.map { profile ->
                 profile.copy(apiKey = CryptoHelper.decrypt(profile.apiKey))
-            }
+            },
+            update = settings.update.copy(
+                githubToken = CryptoHelper.decrypt(settings.update.githubToken)
+            )
         )
     }
 }

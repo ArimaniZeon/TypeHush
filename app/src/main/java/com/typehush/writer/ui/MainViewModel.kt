@@ -5,19 +5,27 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.typehush.writer.BuildConfig
 import com.typehush.writer.data.ai.AiService
 import com.typehush.writer.data.model.AiContextMode
 import com.typehush.writer.data.model.AiProfile
 import com.typehush.writer.data.model.AppSettings
+import com.typehush.writer.data.model.AppUpdateInfo
 import com.typehush.writer.data.model.ChatMessage
 import com.typehush.writer.data.model.ChatRole
 import com.typehush.writer.data.model.ConflictResolution
 import com.typehush.writer.data.model.EditorSettings
 import com.typehush.writer.data.model.NovelNode
+import com.typehush.writer.data.model.OtaUpdateState
 import com.typehush.writer.data.model.SyncConflict
+import com.typehush.writer.data.model.UpdateCheckResult
+import com.typehush.writer.data.model.UpdateConfig
 import com.typehush.writer.data.model.WebDavConfig
 import com.typehush.writer.data.storage.LocalNovelRepository
 import com.typehush.writer.data.storage.SettingsRepository
+import com.typehush.writer.data.update.ApkInstallLaunchResult
+import com.typehush.writer.data.update.ApkInstaller
+import com.typehush.writer.data.update.GitHubUpdateService
 import com.typehush.writer.data.webdav.WebDavClient
 import com.typehush.writer.data.webdav.WebDavSyncEngine
 import com.typehush.writer.domain.MarkdownFormatter
@@ -65,7 +73,9 @@ data class MainUiState(
     val isTestingWebDav: Boolean = false,
     val webDavTestResult: String? = null,
     val isTestingAi: Boolean = false,
-    val aiTestResult: String? = null
+    val aiTestResult: String? = null,
+    val otaUpdateState: OtaUpdateState = OtaUpdateState.Idle,
+    val showUpdateDialog: Boolean = false
 ) {
     val activeFileName: String
         get() = activeFilePath?.substringAfterLast('/') ?: "未命名章節.md"
@@ -96,6 +106,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val webDavClient = WebDavClient()
     private val syncEngine = WebDavSyncEngine(localRepo, webDavClient)
     private val aiService = AiService()
+    private val updateService = GitHubUpdateService()
+    private val otaCacheDir = File(application.cacheDir, "ota_updates")
     private val undoRedoManager = UndoRedoManager()
 
     private val _uiState = MutableStateFlow(MainUiState())
@@ -106,6 +118,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var undoRecordJob: Job? = null
     private var aiJob: Job? = null
     private var bannerJob: Job? = null
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
 
     private val timeFormatter = SimpleDateFormat("HH:mm", Locale.getDefault())
 
@@ -136,6 +150,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (settings.webDav.enabled && settings.webDav.autoSyncEnabled && settings.webDav.serverUrl.isNotBlank()) {
             syncAllWebDav(silent = true)
+        }
+        if (settings.update.autoCheckOnStartup) {
+            checkForUpdates(manual = false)
         }
     }
 
@@ -767,6 +784,244 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         onFailure = { err -> "✗ ${err.message}" }
                     )
                 )
+            }
+        }
+    }
+
+    // --- OTA Update Actions ---
+
+    fun updateOtaConfig(config: UpdateConfig, showSavedNotice: Boolean = true) {
+        val cleaned = config.copy(githubToken = GitHubUpdateService.sanitizeToken(config.githubToken))
+        _uiState.update { it.copy(settings = it.settings.copy(update = cleaned)) }
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(update = cleaned) }
+            if (showSavedNotice) {
+                showTransientStatus("更新設定已儲存")
+            }
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        val currentOta = _uiState.value.otaUpdateState
+        if (currentOta is OtaUpdateState.Downloading) {
+            if (manual) {
+                _uiState.update { it.copy(showUpdateDialog = true) }
+            }
+            return
+        }
+
+        updateCheckJob?.cancel()
+        updateCheckJob = viewModelScope.launch {
+            if (manual) {
+                _uiState.update { it.copy(otaUpdateState = OtaUpdateState.Checking) }
+            }
+            val updateCfg = if (manual) {
+                _uiState.value.settings.update
+            } else {
+                settingsRepo.getSettings().update
+            }
+
+            val result = updateService.checkForUpdate(
+                currentVersion = BuildConfig.VERSION_NAME,
+                githubToken = updateCfg.githubToken
+            )
+
+            result.onSuccess { checkResult ->
+                when (checkResult) {
+                    is UpdateCheckResult.UpToDate -> {
+                        _uiState.update {
+                            it.copy(
+                                otaUpdateState = OtaUpdateState.UpToDate(
+                                    currentVersion = checkResult.currentVersion,
+                                    checkedAtMillis = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                        if (manual) {
+                            showTransientStatus("目前已是最新版本 v${checkResult.currentVersion}")
+                        }
+                    }
+
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        val info = checkResult.info
+                        val skippedOnStartup = !manual &&
+                            updateCfg.ignoredVersion.isNotBlank() &&
+                            updateCfg.ignoredVersion == info.latestVersion
+                        _uiState.update {
+                            it.copy(
+                                otaUpdateState = OtaUpdateState.UpdateAvailable(info),
+                                showUpdateDialog = !skippedOnStartup
+                            )
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                if (manual) {
+                    _uiState.update {
+                        it.copy(
+                            otaUpdateState = OtaUpdateState.Error(
+                                message = err.message ?: "檢查更新失敗，請確認網路連線"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        _uiState.update { it.copy(showUpdateDialog = true) }
+    }
+
+    fun dismissUpdateDialog() {
+        _uiState.update { it.copy(showUpdateDialog = false) }
+    }
+
+    fun ignoreUpdateVersion(version: String) {
+        val updated = _uiState.value.settings.update.copy(ignoredVersion = version)
+        _uiState.update {
+            it.copy(
+                settings = it.settings.copy(update = updated),
+                showUpdateDialog = false
+            )
+        }
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(update = updated) }
+            showTransientStatus("已略過 v$version，隨時可於設定手動檢查")
+        }
+    }
+
+    fun clearIgnoredUpdateVersion() {
+        val updated = _uiState.value.settings.update.copy(ignoredVersion = "")
+        updateOtaConfig(updated, showSavedNotice = false)
+        showTransientStatus("已清除略過版本記錄")
+    }
+
+    fun startUpdateDownload(info: AppUpdateInfo) {
+        if (updateDownloadJob?.isActive == true) return
+        val token = _uiState.value.settings.update.githubToken
+
+        _uiState.update {
+            it.copy(
+                showUpdateDialog = true,
+                otaUpdateState = OtaUpdateState.Downloading(
+                    info = info,
+                    downloadedBytes = 0L,
+                    totalBytes = info.fileSizeBytes,
+                    stageLabel = "正在連線至 GitHub…"
+                )
+            )
+        }
+
+        updateDownloadJob = viewModelScope.launch {
+            try {
+                val res = updateService.downloadUpdate(
+                    info = info,
+                    targetDir = otaCacheDir,
+                    githubToken = token
+                ) { downloaded, total, stage ->
+                    _uiState.update {
+                        it.copy(
+                            otaUpdateState = OtaUpdateState.Downloading(
+                                info = info,
+                                downloadedBytes = downloaded,
+                                totalBytes = total,
+                                stageLabel = stage
+                            )
+                        )
+                    }
+                }
+
+                res.onSuccess { apkFile ->
+                    launchApkInstall(info, apkFile)
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            showUpdateDialog = true,
+                            otaUpdateState = OtaUpdateState.Error(
+                                message = err.message ?: "下載更新失敗",
+                                info = info
+                            )
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        otaUpdateState = OtaUpdateState.UpdateAvailable(info),
+                        showUpdateDialog = false
+                    )
+                }
+                showTransientStatus("已取消下載更新")
+                throw ce
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+    }
+
+    fun installReadyApk() {
+        val current = _uiState.value.otaUpdateState as? OtaUpdateState.ReadyToInstall ?: return
+        launchApkInstall(current.info, File(current.apkFilePath))
+    }
+
+    fun openUnknownSourcesSettings() {
+        val opened = ApkInstaller.openUnknownSourcesSettings(getApplication())
+        if (!opened) {
+            showTransientStatus("無法開啟系統安裝權限設定頁，請於系統設定手動允許安裝未知應用")
+        }
+    }
+
+    fun refreshInstallPermissionState() {
+        val current = _uiState.value.otaUpdateState as? OtaUpdateState.ReadyToInstall ?: return
+        if (current.needsInstallPermission && ApkInstaller.canRequestPackageInstalls(getApplication())) {
+            _uiState.update {
+                it.copy(otaUpdateState = current.copy(needsInstallPermission = false))
+            }
+        }
+    }
+
+    private fun launchApkInstall(info: AppUpdateInfo, apkFile: File) {
+        when (val launchResult = ApkInstaller.installApk(getApplication(), apkFile)) {
+            ApkInstallLaunchResult.Launched -> {
+                _uiState.update {
+                    it.copy(
+                        otaUpdateState = OtaUpdateState.ReadyToInstall(
+                            info = info,
+                            apkFilePath = apkFile.absolutePath,
+                            needsInstallPermission = false
+                        )
+                    )
+                }
+                showTransientStatus("更新檔下載完成，正在啟動系統安裝…")
+            }
+
+            ApkInstallLaunchResult.PermissionRequired -> {
+                _uiState.update {
+                    it.copy(
+                        showUpdateDialog = true,
+                        otaUpdateState = OtaUpdateState.ReadyToInstall(
+                            info = info,
+                            apkFilePath = apkFile.absolutePath,
+                            needsInstallPermission = true
+                        )
+                    )
+                }
+            }
+
+            is ApkInstallLaunchResult.Failed -> {
+                _uiState.update {
+                    it.copy(
+                        showUpdateDialog = true,
+                        otaUpdateState = OtaUpdateState.Error(
+                            message = launchResult.reason,
+                            info = info
+                        )
+                    )
+                }
             }
         }
     }

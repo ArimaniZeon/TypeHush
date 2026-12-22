@@ -7,6 +7,18 @@
 
 ---
 
+## [v0.1.0] - 2026-12-22
+
+### 新增功能
+- **內建 GitHub OTA 自動更新**：
+  - 啟動時自動於背景檢查 GitHub 最新版本（可於設定開關），並在偵測到新版本時彈出更新視窗顯示版本號與更新日誌，支援略過特定版本或立即下載安裝。
+  - 設定頁新增「軟體更新」分頁（點擊設定頁右上角版本號亦可直達），支援手動檢查更新、查看下載進度與安裝就緒狀態。
+  - 雙來源智能相容：優先檢查 GitHub Releases（免 Token 直接下載 `.apk`），無 Release 或 Actions 建置較新時自動檢查 GitHub Actions 產物（`TypeHush-v*-apk`），並自動抓取 `CHANGELOG.md` 對應版本更新說明；維持 CI 僅輸出單一版本化 APK Artifact，不自動發布 Release。
+  - 支援於設定中填寫選填 GitHub Token（以 Android Keystore AES-256-GCM 加密儲存），於 App 內一鍵下載 Actions 壓縮包、自動解壓驗證 APK 並喚起系統安裝（未填 Token 時可一鍵開啟 GitHub 下載頁面）。
+  - 整合 `FileProvider` 與 `REQUEST_INSTALL_PACKAGES` 權限引導流程，授權未知來源安裝後返回 App 即可直接安裝。
+
+---
+
 ## [v0.0.2] - 2026-12-15
 
 ### 問題修復

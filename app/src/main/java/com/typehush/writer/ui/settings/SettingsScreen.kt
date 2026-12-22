@@ -36,6 +36,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -65,12 +66,19 @@ import androidx.compose.ui.unit.sp
 import com.typehush.writer.data.model.AiProfile
 import com.typehush.writer.data.model.AiProviderType
 import com.typehush.writer.data.model.AppSettings
+import com.typehush.writer.data.model.AppUpdateInfo
 import com.typehush.writer.data.model.EditorFontFamily
 import com.typehush.writer.data.model.EditorSettings
+import com.typehush.writer.data.model.OtaUpdateState
 import com.typehush.writer.data.model.ReaderTheme
+import com.typehush.writer.data.model.UpdateConfig
 import com.typehush.writer.data.model.WebDavConfig
+import com.typehush.writer.ui.components.formatFileSize
 import com.typehush.writer.ui.theme.LocalTypeHushPalette
 import com.typehush.writer.ui.theme.toPalette
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -82,6 +90,7 @@ fun SettingsScreen(
     webDavTestResult: String?,
     isTestingAi: Boolean,
     aiTestResult: String?,
+    otaUpdateState: OtaUpdateState,
     onBack: () -> Unit,
     onUpdateEditor: (EditorSettings) -> Unit,
     onUpdateWebDav: (WebDavConfig) -> Unit,
@@ -90,10 +99,17 @@ fun SettingsScreen(
     onSelectAiProfile: (String) -> Unit,
     onSaveAiProfile: (AiProfile) -> Unit,
     onDeleteAiProfile: (String) -> Unit,
-    onTestAiProfile: (AiProfile) -> Unit
+    onTestAiProfile: (AiProfile) -> Unit,
+    onUpdateOtaConfig: (UpdateConfig) -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onStartUpdateDownload: (AppUpdateInfo) -> Unit,
+    onOpenUpdateDialog: () -> Unit,
+    onInstallReadyApk: () -> Unit,
+    onOpenWebUrl: (String) -> Unit,
+    onClearIgnoredVersion: () -> Unit
 ) {
     val palette = LocalTypeHushPalette.current
-    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
 
     Column(
         modifier = Modifier
@@ -128,7 +144,10 @@ fun SettingsScreen(
                 text = "TypeHush v${com.typehush.writer.BuildConfig.VERSION_NAME}",
                 fontSize = 12.sp,
                 color = palette.inkSecondary,
-                modifier = Modifier.padding(end = 12.dp)
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { selectedTab = 3 }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
             )
         }
 
@@ -137,9 +156,10 @@ fun SettingsScreen(
             containerColor = palette.canvasBackground,
             contentColor = palette.accent
         ) {
-            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("外觀排版") })
-            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("WebDAV 同步") })
-            Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("AI 模型") })
+            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("外觀", fontSize = 13.sp, maxLines = 1) })
+            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("WebDAV", fontSize = 13.sp, maxLines = 1) })
+            Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("AI 模型", fontSize = 13.sp, maxLines = 1) })
+            Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("軟體更新", fontSize = 13.sp, maxLines = 1) })
         }
 
         HorizontalDivider(color = palette.divider)
@@ -168,6 +188,18 @@ fun SettingsScreen(
                 onSaveProfile = onSaveAiProfile,
                 onDeleteProfile = onDeleteAiProfile,
                 onTestProfile = onTestAiProfile
+            )
+
+            3 -> UpdateSettingsTab(
+                config = settings.update,
+                otaState = otaUpdateState,
+                onSaveConfig = onUpdateOtaConfig,
+                onCheckForUpdates = onCheckForUpdates,
+                onStartDownload = onStartUpdateDownload,
+                onOpenUpdateDialog = onOpenUpdateDialog,
+                onInstallReadyApk = onInstallReadyApk,
+                onOpenWebUrl = onOpenWebUrl,
+                onClearIgnoredVersion = onClearIgnoredVersion
             )
         }
     }
@@ -747,6 +779,269 @@ private fun AiProfileEditorDialog(
             }
         }
     )
+}
+
+@Composable
+private fun UpdateSettingsTab(
+    config: UpdateConfig,
+    otaState: OtaUpdateState,
+    onSaveConfig: (UpdateConfig) -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onStartDownload: (AppUpdateInfo) -> Unit,
+    onOpenUpdateDialog: () -> Unit,
+    onInstallReadyApk: () -> Unit,
+    onOpenWebUrl: (String) -> Unit,
+    onClearIgnoredVersion: () -> Unit
+) {
+    val palette = LocalTypeHushPalette.current
+    var autoCheck by remember(config) { mutableStateOf(config.autoCheckOnStartup) }
+    var githubToken by remember(config) { mutableStateOf(config.githubToken) }
+    var tokenVisible by remember { mutableStateOf(false) }
+    val timeFormatter = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+
+    fun sanitizeInput(raw: String): String =
+        raw.trim { it <= ' ' || it == '\u00A0' || it == '\u200B' || it == '\uFEFF' }
+
+    fun currentDraft() = config.copy(
+        autoCheckOnStartup = autoCheck,
+        githubToken = sanitizeInput(githubToken)
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = palette.surfaceElevated,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.8.dp, palette.divider, RoundedCornerShape(14.dp))
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "TypeHush v${com.typehush.writer.BuildConfig.VERSION_NAME}",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.inkPrimary
+                )
+                Text(
+                    text = "版本代碼 Build ${com.typehush.writer.BuildConfig.VERSION_CODE} · GitHub：ArimaniZeon/TypeHush",
+                    fontSize = 12.sp,
+                    color = palette.inkSecondary
+                )
+
+                val statusText = when (otaState) {
+                    OtaUpdateState.Idle -> "尚未檢查更新"
+                    OtaUpdateState.Checking -> "正在向 GitHub 查詢最新版本…"
+                    is OtaUpdateState.UpToDate ->
+                        "✓ 已是最新版本（檢查於 ${timeFormatter.format(Date(otaState.checkedAtMillis))}）"
+                    is OtaUpdateState.UpdateAvailable ->
+                        "發現新版本 v${otaState.info.latestVersion}（來源：${otaState.info.sourceType.displayName}）"
+                    is OtaUpdateState.Downloading -> {
+                        val pct = otaState.progress?.let { "${(it * 100).toInt()}%" } ?: ""
+                        "${otaState.stageLabel} $pct".trim()
+                    }
+                    is OtaUpdateState.ReadyToInstall ->
+                        "✓ v${otaState.info.latestVersion} 安裝包已下載完成，等待安裝"
+                    is OtaUpdateState.Error ->
+                        "✗ ${otaState.message}"
+                }
+
+                Text(
+                    text = statusText,
+                    fontSize = 13.sp,
+                    color = if (otaState is OtaUpdateState.UpdateAvailable || otaState is OtaUpdateState.ReadyToInstall) {
+                        palette.accent
+                    } else {
+                        palette.inkPrimary
+                    },
+                    lineHeight = 19.sp
+                )
+
+                if (otaState is OtaUpdateState.Downloading) {
+                    val progress = otaState.progress
+                    if (progress != null) {
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "${formatFileSize(otaState.downloadedBytes)} / ${formatFileSize(otaState.totalBytes)}",
+                            fontSize = 11.sp,
+                            color = palette.inkSecondary
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+
+        // Primary action buttons
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Button(
+                enabled = otaState !is OtaUpdateState.Checking && otaState !is OtaUpdateState.Downloading,
+                onClick = {
+                    val draft = currentDraft()
+                    if (draft != config) {
+                        onSaveConfig(draft)
+                    }
+                    onCheckForUpdates()
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                if (otaState is OtaUpdateState.Checking) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text("檢查更新")
+            }
+
+            when (otaState) {
+                is OtaUpdateState.UpdateAvailable -> {
+                    val info = otaState.info
+                    val canDownloadInApp = !info.requiresAuthToken || sanitizeInput(githubToken).isNotBlank()
+                    OutlinedButton(
+                        onClick = {
+                            if (canDownloadInApp) {
+                                val draft = currentDraft()
+                                if (draft != config) onSaveConfig(draft)
+                                onStartDownload(info)
+                            } else {
+                                onOpenUpdateDialog()
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("更新 v${info.latestVersion}")
+                    }
+                }
+
+                is OtaUpdateState.Downloading -> {
+                    OutlinedButton(
+                        onClick = onOpenUpdateDialog,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("查看下載進度")
+                    }
+                }
+
+                is OtaUpdateState.ReadyToInstall -> {
+                    OutlinedButton(
+                        onClick = onInstallReadyApk,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("立即安裝")
+                    }
+                }
+
+                else -> {
+                    OutlinedButton(
+                        onClick = { onOpenWebUrl("https://github.com/ArimaniZeon/TypeHush/actions") },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("開啟 GitHub")
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = palette.divider)
+
+        ToggleRow(
+            title = "啟動時自動檢查更新",
+            subtitle = "每次打開 App 時於背景比對 GitHub 最新版本，有更新時彈出提示視窗",
+            checked = autoCheck,
+            onCheckedChange = {
+                autoCheck = it
+                onSaveConfig(currentDraft().copy(autoCheckOnStartup = it))
+            }
+        )
+
+        if (config.ignoredVersion.isNotBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "已於啟動時略過版本：v${config.ignoredVersion}",
+                    fontSize = 12.sp,
+                    color = palette.inkSecondary
+                )
+                TextButton(onClick = onClearIgnoredVersion) {
+                    Text("重設提醒")
+                }
+            }
+        }
+
+        HorizontalDivider(color = palette.divider)
+
+        SectionLabel("GitHub Token（選填，用於內建下載 Actions 產物）")
+
+        OutlinedTextField(
+            value = githubToken,
+            onValueChange = { githubToken = it },
+            label = { Text("GitHub Personal Access Token") },
+            placeholder = { Text("ghp_... 或 github_pat_...（選填）") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Password
+            ),
+            visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { tokenVisible = !tokenVisible }) {
+                    Icon(
+                        imageVector = if (tokenVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = "顯示/隱藏 Token"
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (githubToken.isNotBlank() || config.githubToken.isNotBlank()) {
+                OutlinedButton(
+                    onClick = {
+                        githubToken = ""
+                        onSaveConfig(currentDraft().copy(githubToken = ""))
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("清除 Token")
+                }
+            }
+            Button(
+                onClick = { onSaveConfig(currentDraft()) },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("儲存更新設定")
+            }
+        }
+
+        Text(
+            text = "說明：App 會優先檢查 GitHub Releases（若未來發布可直接免 Token 下載）；當僅有 GitHub Actions 建置產物（TypeHush-v*-apk）時，因 GitHub API 下載壓縮包強制需要驗證，填入具公開倉庫讀取權限的 Token 即可在 App 內一鍵下載、自動解壓並安裝 APK（Token 以 Android Keystore AES-256-GCM 加密儲存於本機）。未填寫 Token 仍可正常偵測新版本並透過瀏覽器下載。",
+            color = palette.inkSecondary,
+            fontSize = 12.sp,
+            lineHeight = 18.sp
+        )
+    }
 }
 
 @Composable
