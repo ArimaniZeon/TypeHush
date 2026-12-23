@@ -29,7 +29,8 @@ data class EditorSettings(
     val showWordCountInFullscreen: Boolean = true,
     val focusModeEnabled: Boolean = false,
     val hideVirtualKeyboardWithHardwareKeyboard: Boolean = true,
-    val hardwareKeyboardCjkCandidateNav: Boolean = true
+    val hardwareKeyboardCjkCandidateNav: Boolean = true,
+    val forceHardwareKeyboardMode: Boolean = false
 )
 
 @Serializable

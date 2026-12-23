@@ -143,4 +143,41 @@ class FocusModeAndHardwareKeyboardTest {
             HardwareKeyboardKeyMapper.mapEditorShortcut(KeyEvent.KEYCODE_SLASH, isCtrlPressed = true, isShiftPressed = false, isAltPressed = false)
         )
     }
+
+    @Test
+    fun `hardware keyboard cursor helper moves left, right, home, end and extends selection cleanly`() {
+        val text = "第一行文字\n第二行內容"
+
+        // Move left & right normally
+        val left = com.typehush.writer.domain.HardwareKeyboardCursorHelper.moveLeft(text, 3, 3)
+        assertEquals(2, left.start)
+        assertEquals(2, left.end)
+
+        val right = com.typehush.writer.domain.HardwareKeyboardCursorHelper.moveRight(text, 3, 3)
+        assertEquals(4, right.start)
+        assertEquals(4, right.end)
+
+        // Collapsing selection on left/right without Shift
+        val collapseLeft = com.typehush.writer.domain.HardwareKeyboardCursorHelper.moveLeft(text, 1, 4, extendSelection = false)
+        assertEquals(1, collapseLeft.start)
+        assertEquals(1, collapseLeft.end)
+
+        val collapseRight = com.typehush.writer.domain.HardwareKeyboardCursorHelper.moveRight(text, 1, 4, extendSelection = false)
+        assertEquals(4, collapseRight.start)
+        assertEquals(4, collapseRight.end)
+
+        // Extending selection with Shift
+        val extendRight = com.typehush.writer.domain.HardwareKeyboardCursorHelper.moveRight(text, 2, 2, extendSelection = true)
+        assertEquals(2, extendRight.start)
+        assertEquals(3, extendRight.end)
+
+        // Home and End on second line (index 6..11)
+        val home = com.typehush.writer.domain.HardwareKeyboardCursorHelper.moveToLineStart(text, 8, 8)
+        assertEquals(6, home.start)
+        assertEquals(6, home.end)
+
+        val end = com.typehush.writer.domain.HardwareKeyboardCursorHelper.moveToLineEnd(text, 8, 8)
+        assertEquals(11, end.start)
+        assertEquals(11, end.end)
+    }
 }

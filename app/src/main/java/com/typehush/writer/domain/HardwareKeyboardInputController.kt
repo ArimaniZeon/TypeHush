@@ -154,3 +154,105 @@ object HardwareKeyboardKeyMapper {
             keyCode == KeyEvent.KEYCODE_PAGE_DOWN
     }
 }
+
+data class CursorSelectionRange(
+    val start: Int,
+    val end: Int
+)
+
+/**
+ * Pure cursor navigation helper for Bluetooth/hardware keyboard Left, Right, Home, and End keys
+ * during normal (non-composing) text editing, preserving surrogate pairs and Shift selection.
+ */
+object HardwareKeyboardCursorHelper {
+
+    fun moveLeft(
+        text: String,
+        selectionStart: Int,
+        selectionEnd: Int,
+        extendSelection: Boolean = false
+    ): CursorSelectionRange {
+        val safeStart = selectionStart.coerceIn(0, text.length)
+        val safeEnd = selectionEnd.coerceIn(0, text.length)
+        if (!extendSelection && safeStart != safeEnd) {
+            val target = minOf(safeStart, safeEnd)
+            return CursorSelectionRange(target, target)
+        }
+        val prev = previousCodePointIndex(text, safeEnd)
+        return if (extendSelection) {
+            CursorSelectionRange(safeStart, prev)
+        } else {
+            CursorSelectionRange(prev, prev)
+        }
+    }
+
+    fun moveRight(
+        text: String,
+        selectionStart: Int,
+        selectionEnd: Int,
+        extendSelection: Boolean = false
+    ): CursorSelectionRange {
+        val safeStart = selectionStart.coerceIn(0, text.length)
+        val safeEnd = selectionEnd.coerceIn(0, text.length)
+        if (!extendSelection && safeStart != safeEnd) {
+            val target = maxOf(safeStart, safeEnd)
+            return CursorSelectionRange(target, target)
+        }
+        val next = nextCodePointIndex(text, safeEnd)
+        return if (extendSelection) {
+            CursorSelectionRange(safeStart, next)
+        } else {
+            CursorSelectionRange(next, next)
+        }
+    }
+
+    fun moveToLineStart(
+        text: String,
+        selectionStart: Int,
+        selectionEnd: Int,
+        extendSelection: Boolean = false
+    ): CursorSelectionRange {
+        val safeStart = selectionStart.coerceIn(0, text.length)
+        val safeEnd = selectionEnd.coerceIn(0, text.length)
+        val lineStart = if (safeEnd == 0) {
+            0
+        } else {
+            val prevNl = text.lastIndexOf('\n', safeEnd - 1)
+            if (prevNl < 0) 0 else prevNl + 1
+        }
+        return if (extendSelection) {
+            CursorSelectionRange(safeStart, lineStart)
+        } else {
+            CursorSelectionRange(lineStart, lineStart)
+        }
+    }
+
+    fun moveToLineEnd(
+        text: String,
+        selectionStart: Int,
+        selectionEnd: Int,
+        extendSelection: Boolean = false
+    ): CursorSelectionRange {
+        val safeStart = selectionStart.coerceIn(0, text.length)
+        val safeEnd = selectionEnd.coerceIn(0, text.length)
+        val nextNl = text.indexOf('\n', safeEnd)
+        val lineEnd = if (nextNl < 0) text.length else nextNl
+        return if (extendSelection) {
+            CursorSelectionRange(safeStart, lineEnd)
+        } else {
+            CursorSelectionRange(lineEnd, lineEnd)
+        }
+    }
+
+    private fun previousCodePointIndex(text: String, index: Int): Int {
+        if (index <= 0) return 0
+        return runCatching { Character.offsetByCodePoints(text, index, -1) }
+            .getOrElse { (index - 1).coerceAtLeast(0) }
+    }
+
+    private fun nextCodePointIndex(text: String, index: Int): Int {
+        if (index >= text.length) return text.length
+        return runCatching { Character.offsetByCodePoints(text, index, 1) }
+            .getOrElse { (index + 1).coerceAtMost(text.length) }
+    }
+}

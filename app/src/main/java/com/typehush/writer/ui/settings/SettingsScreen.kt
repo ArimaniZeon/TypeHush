@@ -88,6 +88,7 @@ fun SettingsScreen(
     settings: AppSettings,
     initialTab: Int = 0,
     isHardwareKeyboardConnected: Boolean = false,
+    detectedHardwareKeyboardName: String? = null,
     isTestingWebDav: Boolean,
     webDavTestResult: String?,
     isTestingAi: Boolean,
@@ -171,6 +172,7 @@ fun SettingsScreen(
             0 -> AppearanceSettingsTab(
                 editor = settings.editor,
                 isHardwareKeyboardConnected = isHardwareKeyboardConnected,
+                detectedHardwareKeyboardName = detectedHardwareKeyboardName,
                 onUpdate = onUpdateEditor
             )
 
@@ -214,6 +216,7 @@ fun SettingsScreen(
 private fun AppearanceSettingsTab(
     editor: EditorSettings,
     isHardwareKeyboardConnected: Boolean,
+    detectedHardwareKeyboardName: String?,
     onUpdate: (EditorSettings) -> Unit
 ) {
     val palette = LocalTypeHushPalette.current
@@ -334,16 +337,21 @@ private fun AppearanceSettingsTab(
 
         Surface(
             shape = RoundedCornerShape(10.dp),
-            color = if (isHardwareKeyboardConnected) palette.accentSoft else palette.surfaceElevated,
+            color = if (isHardwareKeyboardConnected || editor.forceHardwareKeyboardMode) palette.accentSoft else palette.surfaceElevated,
             modifier = Modifier
                 .fillMaxWidth()
                 .border(0.8.dp, palette.divider, RoundedCornerShape(10.dp))
         ) {
             Text(
-                text = if (isHardwareKeyboardConnected) {
-                    "⌨ 目前已偵測到外接藍牙／實體鍵盤（支援 Ctrl+Z 撤銷、Ctrl+Shift+F 專注模式、Ctrl+/ 符號選字）"
-                } else {
-                    "目前未偵測到外接藍牙／實體鍵盤；連接後將自動套用以下設定"
+                text = when {
+                    isHardwareKeyboardConnected -> {
+                        val name = detectedHardwareKeyboardName?.let { "：$it" }.orEmpty()
+                        "⌨ 已偵測到外接實體鍵盤$name（支援 Ctrl+Z 撤銷、Ctrl+Shift+F 專注模式、Ctrl+/ 符號選字）"
+                    }
+                    editor.forceHardwareKeyboardMode ->
+                        "⌨ 已手動強制啟用實體鍵盤模式（一律隱藏虛擬鍵盤）"
+                    else ->
+                        "目前未偵測到外接藍牙／實體鍵盤；連接後或按下任意實體鍵將自動啟用"
                 },
                 color = palette.inkPrimary,
                 fontSize = 12.sp,
@@ -354,14 +362,21 @@ private fun AppearanceSettingsTab(
 
         ToggleRow(
             title = "外接藍牙鍵盤時自動隱藏虛擬鍵盤",
-            subtitle = "連接實體鍵盤後自動收起系統虛擬鍵盤並保留較大寫作視野（中文／日文選字期間不中斷輸入法）",
+            subtitle = "點擊編輯區放置光標時不再彈出虛擬鍵盤，保留完整寫作視野",
             checked = editor.hideVirtualKeyboardWithHardwareKeyboard,
             onCheckedChange = { onUpdate(editor.copy(hideVirtualKeyboardWithHardwareKeyboard = it)) }
         )
 
         ToggleRow(
-            title = "實體鍵盤中／日文選字快捷鍵",
-            subtitle = "選字時支援數字鍵 1–9 直接選字、空白鍵或右鍵下一頁、左鍵上一頁，並防止方向鍵跳離編輯焦點",
+            title = "強制啟用藍牙鍵盤模式（手動覆寫）",
+            subtitle = "若特定折疊鍵盤未被系統回報為外接鍵盤，開啟此項可一律抑制虛擬鍵盤",
+            checked = editor.forceHardwareKeyboardMode,
+            onCheckedChange = { onUpdate(editor.copy(forceHardwareKeyboardMode = it)) }
+        )
+
+        ToggleRow(
+            title = "實體鍵盤符號／選字快捷鍵",
+            subtitle = "符號候選列支援 1–9 選字、空白／右鍵下一頁、左鍵上一頁；平常書寫時左右鍵正常移動光標",
             checked = editor.hardwareKeyboardCjkCandidateNav,
             onCheckedChange = { onUpdate(editor.copy(hardwareKeyboardCjkCandidateNav = it)) }
         )

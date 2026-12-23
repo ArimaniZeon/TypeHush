@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
@@ -25,6 +26,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.typehush.writer.data.input.HardwareKeyboardMonitor
+import com.typehush.writer.data.input.HardwareKeyboardStatus
 import com.typehush.writer.ui.MainUiState
 import com.typehush.writer.ui.MainViewModel
 import com.typehush.writer.ui.ai.AiAssistantSheet
@@ -54,7 +56,8 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
-            val isHardwareKeyboardConnected by hardwareKeyboardMonitor.isConnected.collectAsStateWithLifecycle()
+            val hwStatus by hardwareKeyboardMonitor.status.collectAsStateWithLifecycle()
+            val effectiveHwConnected = hwStatus.isConnected || state.settings.editor.forceHardwareKeyboardMode
             val palette = state.settings.editor.theme.toPalette()
 
             // Synchronize Android system bars (Immersive Fullscreen + Light/Dark status icons)
@@ -71,8 +74,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Suppress the system virtual keyboard whenever an external Bluetooth/physical keyboard is connected
-            val suppressSoftIme = isHardwareKeyboardConnected &&
+            // Suppress the system virtual keyboard whenever an external Bluetooth/physical keyboard is active
+            val suppressSoftIme = effectiveHwConnected &&
                 state.settings.editor.hideVirtualKeyboardWithHardwareKeyboard
             LaunchedEffect(suppressSoftIme) {
                 if (suppressSoftIme) {
@@ -80,9 +83,7 @@ class MainActivity : ComponentActivity() {
                         WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
                             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                     )
-                    if (state.textFieldValue.composition == null) {
-                        hideSoftKeyboardSafely()
-                    }
+                    hideSoftKeyboardSafely()
                 } else {
                     window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
                 }
@@ -92,11 +93,19 @@ class MainActivity : ComponentActivity() {
                 TypeHushApp(
                     state = state,
                     viewModel = viewModel,
-                    isHardwareKeyboardConnected = isHardwareKeyboardConnected,
+                    hardwareKeyboardStatus = hwStatus,
+                    effectiveHardwareKeyboardConnected = effectiveHwConnected,
                     onRequestHideSoftKeyboard = ::hideSoftKeyboardSafely
                 )
             }
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (::hardwareKeyboardMonitor.isInitialized && event.action == KeyEvent.ACTION_DOWN) {
+            hardwareKeyboardMonitor.notifyHardwareKeyEvent(event)
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onResume() {
@@ -127,7 +136,8 @@ class MainActivity : ComponentActivity() {
 private fun TypeHushApp(
     state: MainUiState,
     viewModel: MainViewModel,
-    isHardwareKeyboardConnected: Boolean,
+    hardwareKeyboardStatus: HardwareKeyboardStatus,
+    effectiveHardwareKeyboardConnected: Boolean,
     onRequestHideSoftKeyboard: () -> Unit
 ) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -148,7 +158,8 @@ private fun TypeHushApp(
         SettingsScreen(
             settings = state.settings,
             initialTab = state.settingsInitialTab,
-            isHardwareKeyboardConnected = isHardwareKeyboardConnected,
+            isHardwareKeyboardConnected = hardwareKeyboardStatus.isConnected,
+            detectedHardwareKeyboardName = hardwareKeyboardStatus.detectedDeviceName,
             isTestingWebDav = state.isTestingWebDav,
             webDavTestResult = state.webDavTestResult,
             isTestingAi = state.isTestingAi,
@@ -226,7 +237,7 @@ private fun TypeHushApp(
                 editorSettings = state.settings.editor,
                 isFullscreen = state.isFullscreen,
                 isPreviewMode = state.isPreviewMode,
-                isHardwareKeyboardConnected = isHardwareKeyboardConnected,
+                isHardwareKeyboardConnected = effectiveHardwareKeyboardConnected,
                 canUndo = state.canUndo,
                 canRedo = state.canRedo,
                 syncIndicator = state.topSyncIndicator,

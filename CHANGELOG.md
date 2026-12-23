@@ -7,6 +7,15 @@
 
 ---
 
+## [v0.4.1] - 2026-12-23
+
+### 問題修復
+- **修復折疊／複合型藍牙鍵盤未被偵測問題**：強化 `HardwareKeyboardMonitor` 透過 `hasKeys(Q/W/E/Enter)`、`isExternal`、`Configuration` 以及 `MainActivity.dispatchKeyEvent` 實體按鍵即時鎖定偵測藍牙鍵盤，並在「設定 → 外觀」顯示已偵測到的鍵盤名稱與「強制啟用藍牙鍵盤模式」手動覆寫開關。
+- **修復點擊編輯區放置光標時仍跳出虛擬鍵盤**：於連接藍牙鍵盤時覆寫 `BasicTextField` 的 `LocalSoftwareKeyboardController`，徹底攔截點擊文字觸發的 `showSoftwareKeyboard()` 請求（同時保留 `InputConnection` 與輸入法正常運作），並主動隱藏高度大於候選列的完整虛擬鍵盤。
+- **修復平常輸入時左右方向鍵（`←`/`→`）無法移動光標**：移除系統組字時誤攔截方向鍵的邏輯、停用會產生幽靈 `composition` 的 `autoCorrect`，並於非組字狀態下透過 `HardwareKeyboardCursorHelper` 明確支援 `←`、`→`、`Shift+←/→`、`Home`、`End` 光標移動與選取，同時在輸入法組字時完整放行方向鍵給輸入法處理。
+
+---
+
 ## [v0.4.0] - 2026-12-23
 
 ### 新增功能

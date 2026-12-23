@@ -1,6 +1,7 @@
 package com.typehush.writer.ui.editor
 
 import android.os.Build
+import android.view.KeyEvent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
@@ -93,7 +95,9 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -107,6 +111,7 @@ import com.typehush.writer.domain.CandidatePaginationState
 import com.typehush.writer.domain.CjkCandidateKeyAction
 import com.typehush.writer.domain.EditorHardwareShortcut
 import com.typehush.writer.domain.FocusModeCalculator
+import com.typehush.writer.domain.HardwareKeyboardCursorHelper
 import com.typehush.writer.domain.HardwareKeyboardKeyMapper
 import com.typehush.writer.domain.NovelTextStats
 import com.typehush.writer.ui.theme.LocalTypeHushPalette
@@ -150,7 +155,7 @@ fun EditorScreen(
 ) {
     val palette = LocalTypeHushPalette.current
     val density = LocalDensity.current
-    val keyboardController = LocalSoftwareKeyboardController.current
+    val realKeyboardController = LocalSoftwareKeyboardController.current
     val scrollState = rememberScrollState()
     val fontFamily = editorSettings.fontFamily.toComposeFontFamily()
     val selectionColors = TextSelectionColors(
@@ -168,13 +173,49 @@ fun EditorScreen(
     val isComposingCjk = textFieldValue.composition != null
     val shouldSuppressVirtualKeyboard = isHardwareKeyboardConnected &&
         editorSettings.hideVirtualKeyboardWithHardwareKeyboard
-    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val imeHeightDp = with(density) { imeBottomPx.toDp() }
+    val isFullVirtualKeyboardVisible = imeHeightDp > 140.dp
+    val isAnyImeVisible = imeBottomPx > 0
 
-    // Automatically hide the system virtual keyboard whenever a Bluetooth/physical keyboard
-    // is connected, while preserving active CJK IME candidate bars during composition.
-    LaunchedEffect(shouldSuppressVirtualKeyboard, isImeVisible, isComposingCjk) {
-        if (shouldSuppressVirtualKeyboard && isImeVisible && !isComposingCjk) {
-            keyboardController?.hide()
+    // Override LocalSoftwareKeyboardController for BasicTextField so tapping text to place
+    // the cursor NEVER requests Android to pop up the virtual keyboard while a Bluetooth
+    // keyboard is active (keeping InputConnection alive for hardware typing and CJK IMEs).
+    val editorKeyboardController = remember(
+        shouldSuppressVirtualKeyboard,
+        realKeyboardController,
+        onRequestHideSoftKeyboard
+    ) {
+        if (shouldSuppressVirtualKeyboard) {
+            object : SoftwareKeyboardController {
+                override fun show() {
+                    realKeyboardController?.hide()
+                    onRequestHideSoftKeyboard()
+                }
+
+                override fun hide() {
+                    realKeyboardController?.hide()
+                    onRequestHideSoftKeyboard()
+                }
+            }
+        } else {
+            realKeyboardController
+        }
+    }
+
+    // Automatically hide any full virtual keyboard (> 140dp) or idle IME whenever a Bluetooth
+    // keyboard is connected, while preserving compact IME candidate strips (<= 140dp) during CJK composition.
+    LaunchedEffect(
+        shouldSuppressVirtualKeyboard,
+        isFullVirtualKeyboardVisible,
+        isAnyImeVisible,
+        isComposingCjk,
+        textFieldValue.selection
+    ) {
+        if (shouldSuppressVirtualKeyboard &&
+            (isFullVirtualKeyboardVisible || (isAnyImeVisible && !isComposingCjk))
+        ) {
+            realKeyboardController?.hide()
             onRequestHideSoftKeyboard()
         }
     }
@@ -577,11 +618,17 @@ fun EditorScreen(
                     ) {
                         Spacer(modifier = Modifier.height(topSpacerDp))
 
-                        CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+                        CompositionLocalProvider(
+                            LocalTextSelectionColors provides selectionColors,
+                            LocalSoftwareKeyboardController provides editorKeyboardController
+                        ) {
                             BasicTextField(
                                 value = textFieldValue,
                                 onValueChange = onValueChange,
                                 onTextLayout = { textLayoutResult = it },
+                                keyboardOptions = KeyboardOptions(
+                                    autoCorrectEnabled = false
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .onPreviewKeyEvent { keyEvent ->
@@ -626,53 +673,89 @@ fun EditorScreen(
                                             }
                                         }
 
-                                        // 2. While system CJK IME is composing, prevent Compose FocusManager
-                                        // from stealing DPAD/Page keys out of the editor and breaking composition
-                                        if (isComposingCjk &&
-                                            editorSettings.hardwareKeyboardCjkCandidateNav &&
-                                            HardwareKeyboardKeyMapper.isDirectionalNavigationKey(keyCode)
-                                        ) {
-                                            return@onPreviewKeyEvent true
+                                        // 2. While system CJK IME is actively composing, pass navigation/selection keys
+                                        // straight through without stealing or swallowing them.
+                                        if (isComposingCjk) {
+                                            return@onPreviewKeyEvent false
                                         }
 
-                                        // 3. Hardware keyboard writing shortcuts (when not composing)
-                                        if (!isComposingCjk) {
-                                            when (HardwareKeyboardKeyMapper.mapEditorShortcut(
-                                                keyCode = keyCode,
-                                                isCtrlPressed = keyEvent.isCtrlPressed,
-                                                isShiftPressed = keyEvent.isShiftPressed,
-                                                isAltPressed = keyEvent.isAltPressed
-                                            )) {
-                                                EditorHardwareShortcut.Undo -> {
-                                                    onToolbarAction(QuickToolbarAction.Undo)
-                                                    return@onPreviewKeyEvent true
-                                                }
-                                                EditorHardwareShortcut.Redo -> {
-                                                    onToolbarAction(QuickToolbarAction.Redo)
-                                                    return@onPreviewKeyEvent true
-                                                }
-                                                EditorHardwareShortcut.ToggleFocusMode -> {
-                                                    onToggleFocusMode()
-                                                    return@onPreviewKeyEvent true
-                                                }
-                                                EditorHardwareShortcut.ToggleFullscreen -> {
-                                                    onToggleFullscreen()
-                                                    return@onPreviewKeyEvent true
-                                                }
-                                                EditorHardwareShortcut.TriggerSync -> {
-                                                    onTriggerSync()
-                                                    return@onPreviewKeyEvent true
-                                                }
-                                                EditorHardwareShortcut.ToggleCandidatePicker -> {
-                                                    candidateState = if (candidateState.isActive) {
-                                                        CandidatePaginationState()
-                                                    } else {
-                                                        CandidatePaginationState(CandidatePaginationState.NOVEL_CJK_SYMBOLS)
-                                                    }
-                                                    return@onPreviewKeyEvent true
-                                                }
-                                                null -> Unit
+                                        // 3. Normal editing: explicitly guarantee Left/Right/Home/End cursor navigation
+                                        // (so horizontal arrow keys NEVER get swallowed or stolen by focus traversal)
+                                        if (!keyEvent.isCtrlPressed && !keyEvent.isAltPressed && !keyEvent.isMetaPressed) {
+                                            val extend = keyEvent.isShiftPressed
+                                            val moved = when (keyCode) {
+                                                KeyEvent.KEYCODE_DPAD_LEFT -> HardwareKeyboardCursorHelper.moveLeft(
+                                                    text = textFieldValue.text,
+                                                    selectionStart = textFieldValue.selection.start,
+                                                    selectionEnd = textFieldValue.selection.end,
+                                                    extendSelection = extend
+                                                )
+                                                KeyEvent.KEYCODE_DPAD_RIGHT -> HardwareKeyboardCursorHelper.moveRight(
+                                                    text = textFieldValue.text,
+                                                    selectionStart = textFieldValue.selection.start,
+                                                    selectionEnd = textFieldValue.selection.end,
+                                                    extendSelection = extend
+                                                )
+                                                KeyEvent.KEYCODE_MOVE_HOME -> HardwareKeyboardCursorHelper.moveToLineStart(
+                                                    text = textFieldValue.text,
+                                                    selectionStart = textFieldValue.selection.start,
+                                                    selectionEnd = textFieldValue.selection.end,
+                                                    extendSelection = extend
+                                                )
+                                                KeyEvent.KEYCODE_MOVE_END -> HardwareKeyboardCursorHelper.moveToLineEnd(
+                                                    text = textFieldValue.text,
+                                                    selectionStart = textFieldValue.selection.start,
+                                                    selectionEnd = textFieldValue.selection.end,
+                                                    extendSelection = extend
+                                                )
+                                                else -> null
                                             }
+                                            if (moved != null) {
+                                                onValueChange(
+                                                    textFieldValue.copy(
+                                                        selection = TextRange(moved.start, moved.end)
+                                                    )
+                                                )
+                                                return@onPreviewKeyEvent true
+                                            }
+                                        }
+
+                                        // 4. Hardware keyboard writing shortcuts
+                                        when (HardwareKeyboardKeyMapper.mapEditorShortcut(
+                                            keyCode = keyCode,
+                                            isCtrlPressed = keyEvent.isCtrlPressed,
+                                            isShiftPressed = keyEvent.isShiftPressed,
+                                            isAltPressed = keyEvent.isAltPressed
+                                        )) {
+                                            EditorHardwareShortcut.Undo -> {
+                                                onToolbarAction(QuickToolbarAction.Undo)
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            EditorHardwareShortcut.Redo -> {
+                                                onToolbarAction(QuickToolbarAction.Redo)
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            EditorHardwareShortcut.ToggleFocusMode -> {
+                                                onToggleFocusMode()
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            EditorHardwareShortcut.ToggleFullscreen -> {
+                                                onToggleFullscreen()
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            EditorHardwareShortcut.TriggerSync -> {
+                                                onTriggerSync()
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            EditorHardwareShortcut.ToggleCandidatePicker -> {
+                                                candidateState = if (candidateState.isActive) {
+                                                    CandidatePaginationState()
+                                                } else {
+                                                    CandidatePaginationState(CandidatePaginationState.NOVEL_CJK_SYMBOLS)
+                                                }
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            null -> Unit
                                         }
                                         false
                                     },
@@ -811,7 +894,7 @@ fun EditorScreen(
                     )
                     Text(
                         text = if (isComposingCjk && editorSettings.hardwareKeyboardCjkCandidateNav) {
-                            "選字：1–9 選字 · 空白／→ 下頁 · ← 上頁"
+                            "選字中：1–9 選字 · 空白／→ 下頁 · ← 上頁"
                         } else {
                             "藍牙鍵盤模式 · Ctrl+/ 符號選字 · Ctrl+Shift+F 專注"
                         },
@@ -852,7 +935,7 @@ fun EditorScreen(
                 canRedo = canRedo,
                 onAction = { action ->
                     if (action is QuickToolbarAction.HideKeyboard) {
-                        keyboardController?.hide()
+                        realKeyboardController?.hide()
                         onRequestHideSoftKeyboard()
                         if (shouldSuppressVirtualKeyboard) {
                             forceShowToolbarWithHwKeyboard = false
