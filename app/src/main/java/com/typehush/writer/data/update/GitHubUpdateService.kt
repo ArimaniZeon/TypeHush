@@ -22,22 +22,23 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
 /**
  * Built-in OTA updater backed by GitHub.
  *
- * Resolution order:
- * 1. Check GitHub Releases (`/releases/latest`) for a direct `.apk` asset (zero-auth on public repos).
- * 2. Check GitHub Actions Artifacts (`/actions/artifacts`) for `TypeHush-v{VERSION}-apk`.
- * 3. Prefer GitHub Release when its version is >= the latest Actions Artifact; otherwise pick
- *    the newer Actions Artifact (supporting in-app ZIP download & APK extraction with an optional
- *    GitHub Token, or browser fallback when no token is configured).
+ * Resolution order (zero-auth first):
+ * 1. Check orphan `ota-latest` branch manifest (`latest.json`) on `raw.githubusercontent.com`
+ *    (zero Token, zero GitHub API rate limit, direct `.apk` download + SHA-256 verification).
+ * 2. Check GitHub Releases (`/releases/latest`) for a direct `.apk` asset (zero Token).
+ * 3. Fallback to GitHub Actions Artifacts (`/actions/artifacts`) only if neither direct channel exists.
  */
 class GitHubUpdateService(
     private val owner: String = DEFAULT_OWNER,
     private val repo: String = DEFAULT_REPO,
+    private val otaBranch: String = DEFAULT_OTA_BRANCH,
     private val apiBaseUrl: String = DEFAULT_API_BASE_URL,
     private val rawBaseUrl: String = DEFAULT_RAW_BASE_URL,
     private val webBaseUrl: String = DEFAULT_WEB_BASE_URL,
@@ -60,21 +61,33 @@ class GitHubUpdateService(
             val cleanCurrent = normalizeVersion(currentVersion)
             val cleanToken = sanitizeToken(githubToken)
 
+            var otaBranchCandidate: AppUpdateInfo? = null
             var releaseCandidate: AppUpdateInfo? = null
             var artifactCandidate: AppUpdateInfo? = null
             var lastError: Throwable? = null
 
-            runCatching { fetchLatestReleaseCandidate(cleanCurrent, cleanToken) }
-                .onSuccess { releaseCandidate = it }
+            // 1. Primary zero-token channel: orphan ota-latest branch manifest
+            runCatching { fetchOtaBranchCandidate(cleanCurrent) }
+                .onSuccess { otaBranchCandidate = it }
                 .onFailure { lastError = it }
 
-            runCatching { fetchLatestArtifactCandidate(cleanCurrent, cleanToken) }
-                .onSuccess { artifactCandidate = it }
+            // 2. Zero-token GitHub Releases channel (if any Release is manually published)
+            runCatching { fetchLatestReleaseCandidate(cleanCurrent, cleanToken) }
+                .onSuccess { releaseCandidate = it }
                 .onFailure { err ->
-                    if (lastError == null) lastError = err
+                    if (otaBranchCandidate == null && lastError == null) lastError = err
                 }
 
-            val chosen = chooseBestCandidate(releaseCandidate, artifactCandidate)
+            // 3. Fallback to Actions Artifacts only when neither zero-token channel is present
+            if (otaBranchCandidate == null && releaseCandidate == null) {
+                runCatching { fetchLatestArtifactCandidate(cleanCurrent, cleanToken) }
+                    .onSuccess { artifactCandidate = it }
+                    .onFailure { err ->
+                        if (lastError == null) lastError = err
+                    }
+            }
+
+            val chosen = chooseBestCandidate(otaBranchCandidate, releaseCandidate, artifactCandidate)
             if (chosen == null) {
                 if (lastError != null) throw lastError!!
                 return@runCatching UpdateCheckResult.UpToDate(currentVersion = cleanCurrent)
@@ -119,11 +132,13 @@ class GitHubUpdateService(
 
         try {
             when (info.sourceType) {
+                UpdateSourceType.OTA_BRANCH,
                 UpdateSourceType.GITHUB_RELEASE -> {
                     val req = Request.Builder()
                         .url(info.downloadUrl)
                         .header("User-Agent", USER_AGENT)
                         .header("Accept", "application/octet-stream")
+                        .header("Cache-Control", "no-cache")
                         .get()
                         .build()
 
@@ -141,6 +156,10 @@ class GitHubUpdateService(
                         )
                     }
                     verifyApkArchiveHeader(partFile)
+                    if (!info.sha256.isNullOrBlank()) {
+                        onProgress(partFile.length(), partFile.length(), "正在校驗安裝包完整性…")
+                        verifyFileSha256(partFile, info.sha256)
+                    }
                     moveReplacing(partFile, finalApkFile)
                     Result.success(finalApkFile)
                 }
@@ -221,6 +240,53 @@ class GitHubUpdateService(
             runCatching { partFile.delete() }
             runCatching { zipPartFile.delete() }
             Result.failure(e)
+        }
+    }
+
+    private fun fetchOtaBranchCandidate(currentVersion: String): AppUpdateInfo? {
+        val url = "${rawBaseUrl.trimEnd('/')}/$owner/$repo/$otaBranch/latest.json"
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache")
+            .get()
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            if (resp.code == 404) return null // ota-latest branch not published yet
+            if (!resp.isSuccessful) {
+                throw IOException("讀取 OTA 版本資訊失敗（HTTP ${resp.code}）")
+            }
+            val bodyStr = resp.body?.string().orEmpty()
+            val root = json.parseToJsonElement(bodyStr).jsonObject
+
+            val versionRaw = root["versionName"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val parsedVersion = parseSemVer(versionRaw) ?: return null
+            val fileName = root["fileName"]?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?: "TypeHush-v${parsedVersion.normalized}.apk"
+            val apkUrl = root["apkUrl"]?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?: "${rawBaseUrl.trimEnd('/')}/$owner/$repo/$otaBranch/$fileName"
+            val sizeBytes = root["sizeBytes"]?.jsonPrimitive?.longOrNull ?: -1L
+            val sha256 = root["sha256"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+            val publishedAt = root["publishedAt"]?.jsonPrimitive?.contentOrNull
+            val releaseNotes = root["releaseNotes"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+
+            return AppUpdateInfo(
+                latestVersion = parsedVersion.normalized,
+                currentVersion = currentVersion,
+                sourceType = UpdateSourceType.OTA_BRANCH,
+                releaseNotes = releaseNotes,
+                downloadUrl = apkUrl,
+                fileName = fileName,
+                fileSizeBytes = sizeBytes,
+                sha256 = sha256,
+                requiresAuthToken = false,
+                webFallbackUrl = "${webBaseUrl.trimEnd('/')}/$owner/$repo/tree/$otaBranch",
+                publishedAt = publishedAt
+            )
         }
     }
 
@@ -478,6 +544,24 @@ class GitHubUpdateService(
         }
     }
 
+    private fun verifyFileSha256(file: File, expectedHex: String) {
+        val normalizedExpected = expectedHex.trim().lowercase()
+        if (normalizedExpected.isEmpty()) return
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(16 * 1024)
+        FileInputStream(file).use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read == -1) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
+        if (actualHex != normalizedExpected) {
+            throw IOException("下載的安裝包 SHA-256 校驗失敗，檔案可能不完整，請重試下載")
+        }
+    }
+
     private fun moveReplacing(source: File, target: File) {
         if (target.exists()) target.delete()
         if (!source.renameTo(target)) {
@@ -487,20 +571,30 @@ class GitHubUpdateService(
     }
 
     private fun chooseBestCandidate(
+        otaBranch: AppUpdateInfo?,
         release: AppUpdateInfo?,
         artifact: AppUpdateInfo?
     ): AppUpdateInfo? {
-        if (release == null) return artifact
-        if (artifact == null) return release
-        val relVer = parseSemVer(release.latestVersion) ?: return artifact
-        val artVer = parseSemVer(artifact.latestVersion) ?: return release
-        // Prefer GitHub Release (no auth required) unless the Actions Artifact is strictly newer
-        return if (artVer > relVer) artifact else release
+        val candidates = listOfNotNull(otaBranch, release, artifact)
+        if (candidates.isEmpty()) return null
+
+        // Higher SemVer always wins; on ties prefer zero-auth direct channels (OTA_BRANCH / GITHUB_RELEASE)
+        return candidates.maxWithOrNull(
+            compareBy<AppUpdateInfo> { parseSemVer(it.latestVersion) ?: SemVer(0, 0, 0) }
+                .thenBy {
+                    when (it.sourceType) {
+                        UpdateSourceType.OTA_BRANCH -> 3
+                        UpdateSourceType.GITHUB_RELEASE -> 2
+                        UpdateSourceType.GITHUB_ACTIONS_ARTIFACT -> 1
+                    }
+                }
+        )
     }
 
     companion object {
         const val DEFAULT_OWNER = "ArimaniZeon"
         const val DEFAULT_REPO = "TypeHush"
+        const val DEFAULT_OTA_BRANCH = "ota-latest"
         const val DEFAULT_API_BASE_URL = "https://api.github.com"
         const val DEFAULT_RAW_BASE_URL = "https://raw.githubusercontent.com"
         const val DEFAULT_WEB_BASE_URL = "https://github.com"

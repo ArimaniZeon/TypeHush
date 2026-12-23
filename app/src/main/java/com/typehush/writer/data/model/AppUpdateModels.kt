@@ -1,6 +1,7 @@
 package com.typehush.writer.data.model
 
 enum class UpdateSourceType(val displayName: String) {
+    OTA_BRANCH("GitHub OTA 直連"),
     GITHUB_RELEASE("GitHub Release"),
     GITHUB_ACTIONS_ARTIFACT("GitHub Actions 建置產物")
 }
@@ -13,6 +14,7 @@ data class AppUpdateInfo(
     val downloadUrl: String,
     val fileName: String,
     val fileSizeBytes: Long = -1L,
+    val sha256: String? = null,
     val requiresAuthToken: Boolean = false,
     val webFallbackUrl: String,
     val publishedAt: String? = null

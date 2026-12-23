@@ -308,6 +308,71 @@ class GitHubUpdateServiceTest {
         assertTrue(upToDate is UpdateCheckResult.UpToDate)
     }
 
+    @Test
+    fun checksAndDownloadsDirectlyFromOtaLatestBranchWithoutTokenAndVerifiesSha256() = runTest {
+        val fakeApkBytes = createFakeApkBytes("TypeHush-v0.3.0")
+        val validSha256 = sha256Hex(fakeApkBytes)
+        val baseUrl = server.url("/").toString().trimEnd('/')
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/ArimaniZeon/TypeHush/ota-latest/latest.json" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "versionName": "0.3.0",
+                              "versionCode": 6,
+                              "fileName": "TypeHush-v0.3.0.apk",
+                              "apkUrl": "$baseUrl/ArimaniZeon/TypeHush/ota-latest/TypeHush-v0.3.0.apk",
+                              "sizeBytes": ${fakeApkBytes.size},
+                              "sha256": "$validSha256",
+                              "buildType": "release",
+                              "publishedAt": "2026-12-23T01:00:00Z",
+                              "releaseNotes": "### 新增功能\n- 免 Token 官方直連 OTA 更新"
+                            }
+                            """.trimIndent()
+                        )
+
+                    "/ArimaniZeon/TypeHush/ota-latest/TypeHush-v0.3.0.apk" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(Buffer().write(fakeApkBytes))
+
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val service = GitHubUpdateService(apiBaseUrl = baseUrl, rawBaseUrl = baseUrl, webBaseUrl = baseUrl)
+        val check = service.checkForUpdate(currentVersion = "0.2.0", githubToken = "").getOrThrow()
+        assertTrue(check is UpdateCheckResult.UpdateAvailable)
+        val info = (check as UpdateCheckResult.UpdateAvailable).info
+        assertEquals("0.3.0", info.latestVersion)
+        assertEquals(UpdateSourceType.OTA_BRANCH, info.sourceType)
+        assertFalse(info.requiresAuthToken)
+        assertEquals(validSha256, info.sha256)
+
+        val downloaded = service.downloadUpdate(info, tempDir, githubToken = "").getOrThrow()
+        assertTrue(downloaded.exists())
+        assertEquals("TypeHush-v0.3.0.apk", downloaded.name)
+        assertEquals(fakeApkBytes.size.toLong(), downloaded.length())
+
+        // Tampered checksum must be rejected cleanly
+        val tampered = service.downloadUpdate(
+            info = info.copy(sha256 = "0".repeat(64)),
+            targetDir = tempDir,
+            githubToken = ""
+        )
+        assertTrue(tampered.isFailure)
+        assertTrue(tampered.exceptionOrNull()?.message.orEmpty().contains("SHA-256"))
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        return digest.digest(bytes).joinToString("") { "%02x".format(it) }
+    }
+
     private fun createFakeApkBytes(marker: String): ByteArray {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zos ->

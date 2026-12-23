@@ -7,6 +7,18 @@
 
 ---
 
+## [v0.3.0] - 2026-12-23
+
+### 新增功能與體驗優化
+- **免 GitHub Token 官方直連 OTA 通道（`ota-latest` 分支）**：
+  - GitHub Actions（`.github/workflows/build-apk.yml`）維持僅輸出單一版本化 APK Artifact 且不發布 GitHub Release，同時於推送 `main` 時將最新版 APK 與 `latest.json`（含版本資訊、更新日誌與 SHA-256 校驗碼）強制覆寫推送至獨立 orphan 分支 `ota-latest`（不累積歷史體積）。
+  - App 優先透過 `ota-latest/latest.json` 免 Token、免 API 速率限制檢查更新，直接下載 `.apk`（無需解壓 `.zip`）並於安裝前自動校驗 SHA-256 完整性。
+  - 簡化「設定 → 軟體更新」介面，明確提示免 Token 直連狀態，並將備援 GitHub Token 收納至可折疊進階選項。
+- **統一應用程式套件名稱（Application ID）**：
+  - 移除 `app/build.gradle.kts` 中 `debug` 建置類型的 `.debug` 後綴，使 Debug 與 Release 統一使用 `com.typehush.writer`，搭配 GitHub Secrets 固定 Release Keystore 後可確保後續 OTA 無縫原地覆蓋升級。
+
+---
+
 ## [v0.2.0] - 2026-12-23
 
 ### 新增功能

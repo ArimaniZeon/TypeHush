@@ -66,7 +66,7 @@ android {
             )
         }
         debug {
-            applicationIdSuffix = ".debug"
+            // Keep applicationId identical to release (com.typehush.writer) so only a single app package exists
         }
     }
 

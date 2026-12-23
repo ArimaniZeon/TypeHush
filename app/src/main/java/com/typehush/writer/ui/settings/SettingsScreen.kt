@@ -1091,60 +1091,94 @@ private fun UpdateSettingsTab(
 
         HorizontalDivider(color = palette.divider)
 
-        SectionLabel("GitHub Token（選填，用於內建下載 Actions 產物）")
+        var showAdvancedToken by remember(config.githubToken) { mutableStateOf(config.githubToken.isNotBlank()) }
 
-        OutlinedTextField(
-            value = githubToken,
-            onValueChange = { githubToken = it },
-            label = { Text("GitHub Personal Access Token") },
-            placeholder = { Text("ghp_... 或 github_pat_...（選填）") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
-                keyboardType = KeyboardType.Password
-            ),
-            visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-                IconButton(onClick = { tokenVisible = !tokenVisible }) {
-                    Icon(
-                        imageVector = if (tokenVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                        contentDescription = "顯示/隱藏 Token"
-                    )
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = palette.surfaceElevated,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.8.dp, palette.divider, RoundedCornerShape(10.dp))
         ) {
-            if (githubToken.isNotBlank() || config.githubToken.isNotBlank()) {
-                OutlinedButton(
-                    onClick = {
-                        githubToken = ""
-                        onSaveConfig(currentDraft().copy(githubToken = ""))
-                    },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("清除 Token")
-                }
-            }
-            Button(
-                onClick = { onSaveConfig(currentDraft()) },
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("儲存更新設定")
-            }
+            Text(
+                text = "✓ 已啟用免 Token 官方直連通道（ota-latest 分支），檢查與下載更新均無需填寫 GitHub Token，並自動進行 APK SHA-256 完整性校驗。",
+                color = palette.inkPrimary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(12.dp)
+            )
         }
 
-        Text(
-            text = "說明：App 會優先檢查 GitHub Releases（若未來發布可直接免 Token 下載）；當僅有 GitHub Actions 建置產物（TypeHush-v*-apk）時，因 GitHub API 下載壓縮包強制需要驗證，填入具公開倉庫讀取權限的 Token 即可在 App 內一鍵下載、自動解壓並安裝 APK（Token 以 Android Keystore AES-256-GCM 加密儲存於本機）。未填寫 Token 仍可正常偵測新版本並透過瀏覽器下載。",
-            color = palette.inkSecondary,
-            fontSize = 12.sp,
-            lineHeight = 18.sp
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showAdvancedToken = !showAdvancedToken }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SectionLabel("進階選項：備援 GitHub Token（一般無需填寫）")
+            Text(
+                text = if (showAdvancedToken) "收合" else "展開",
+                fontSize = 12.sp,
+                color = palette.accent
+            )
+        }
+
+        if (showAdvancedToken) {
+            OutlinedTextField(
+                value = githubToken,
+                onValueChange = { githubToken = it },
+                label = { Text("GitHub Personal Access Token（選填）") },
+                placeholder = { Text("僅當備援下載 Actions Artifact 時需要") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Password
+                ),
+                visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { tokenVisible = !tokenVisible }) {
+                        Icon(
+                            imageVector = if (tokenVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = "顯示/隱藏 Token"
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (githubToken.isNotBlank() || config.githubToken.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            githubToken = ""
+                            onSaveConfig(currentDraft().copy(githubToken = ""))
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("清除 Token")
+                    }
+                }
+                Button(
+                    onClick = { onSaveConfig(currentDraft()) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("儲存更新設定")
+                }
+            }
+
+            Text(
+                text = "若填入 Token，將以 Android Keystore AES-256-GCM 加密儲存於本機，僅作為無法存取 ota-latest 分支與 GitHub Releases 時的備援通道。",
+                color = palette.inkSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp
+            )
+        }
     }
 }
 
