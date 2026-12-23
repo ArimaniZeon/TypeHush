@@ -15,6 +15,7 @@ import com.typehush.writer.data.model.ChatMessage
 import com.typehush.writer.data.model.ChatRole
 import com.typehush.writer.data.model.ConflictResolution
 import com.typehush.writer.data.model.EditorSettings
+import com.typehush.writer.data.model.LibrarySearchResult
 import com.typehush.writer.data.model.NovelNode
 import com.typehush.writer.data.model.OtaUpdateState
 import com.typehush.writer.data.model.SyncConflict
@@ -34,6 +35,7 @@ import com.typehush.writer.domain.TextEditResult
 import com.typehush.writer.domain.TextSnapshot
 import com.typehush.writer.domain.TextStatistics
 import com.typehush.writer.domain.UndoRedoManager
+import com.typehush.writer.ui.components.WebDavFolderBrowserState
 import com.typehush.writer.ui.editor.QuickToolbarAction
 import com.typehush.writer.ui.editor.TopSyncIndicator
 import kotlinx.coroutines.CancellationException
@@ -72,13 +74,17 @@ data class MainUiState(
     val aiContextMode: AiContextMode = AiContextMode.CURRENT_CHAPTER,
     val isTestingWebDav: Boolean = false,
     val webDavTestResult: String? = null,
+    val webDavBrowserState: WebDavFolderBrowserState = WebDavFolderBrowserState(),
     val isTestingAi: Boolean = false,
     val aiTestResult: String? = null,
+    val librarySearchQuery: String = "",
+    val librarySearchResults: List<LibrarySearchResult> = emptyList(),
+    val isSearchingLibrary: Boolean = false,
     val otaUpdateState: OtaUpdateState = OtaUpdateState.Idle,
     val showUpdateDialog: Boolean = false
 ) {
     val activeFileName: String
-        get() = activeFilePath?.substringAfterLast('/') ?: "未命名章節.md"
+        get() = activeFilePath?.substringAfterLast('/') ?: ""
 
     val selectedText: String
         get() {
@@ -120,6 +126,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var bannerJob: Job? = null
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private var librarySearchJob: Job? = null
+    private var webDavBrowseJob: Job? = null
+    private var activeBrowserConfig: WebDavConfig? = null
 
     private val timeFormatter = SimpleDateFormat("HH:mm", Locale.getDefault())
 
@@ -135,20 +144,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun initializeWorkspace() {
-        val starterPath = localRepo.ensureStarterWorkspaceIfEmpty()
         val settings = settingsRepo.getSettings()
         val tree = localRepo.loadTree()
         val lastPath = settings.lastOpenedFilePath
         val targetPath = when {
             !lastPath.isNullOrBlank() && localRepo.fileExists(lastPath) -> lastPath
-            starterPath != null -> starterPath
             else -> localRepo.listAllMarkdownFiles().firstOrNull()?.relativePath
         }
         _uiState.update { it.copy(tree = tree) }
         if (targetPath != null) {
             openFile(targetPath)
         }
-        if (settings.webDav.enabled && settings.webDav.autoSyncEnabled && settings.webDav.serverUrl.isNotBlank()) {
+        if (settings.webDav.autoSyncEnabled && syncEngine.validateSyncScope(settings.webDav) == null) {
             syncAllWebDav(silent = true)
         }
         if (settings.update.autoCheckOnStartup) {
@@ -156,19 +163,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openFile(relativePath: String) {
+    fun openFile(relativePath: String, selectionStart: Int? = null, selectionEnd: Int? = null) {
         viewModelScope.launch {
             flushSaveNow()
             val content = localRepo.readFile(relativePath)
-            undoRedoManager.reset(content, content.length)
+            val safeStart = selectionStart?.coerceIn(0, content.length) ?: content.length
+            val safeEnd = selectionEnd?.coerceIn(safeStart, content.length) ?: safeStart
+            undoRedoManager.reset(content, safeEnd)
             _uiState.update {
                 it.copy(
                     activeFilePath = relativePath,
-                    textFieldValue = TextFieldValue(text = content, selection = TextRange(content.length)),
+                    textFieldValue = TextFieldValue(text = content, selection = TextRange(safeStart, safeEnd)),
                     stats = TextStatistics.compute(content),
                     canUndo = undoRedoManager.canUndo,
                     canRedo = undoRedoManager.canRedo,
-                    hasUnsavedChanges = false
+                    hasUnsavedChanges = false,
+                    isPreviewMode = if (selectionStart != null) false else it.isPreviewMode
                 )
             }
             settingsRepo.updateSettings { it.copy(lastOpenedFilePath = relativePath) }
@@ -248,7 +258,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val webDav = _uiState.value.settings.webDav
-        if (webDav.enabled && webDav.autoSyncEnabled && webDav.serverUrl.isNotBlank()) {
+        if (webDav.autoSyncEnabled && syncEngine.validateSyncScope(webDav) == null) {
             autoSyncJob?.cancel()
             autoSyncJob = viewModelScope.launch {
                 delay(5000)
@@ -435,7 +445,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 localRepo.deleteNode(relativePath)
                 val webDav = _uiState.value.settings.webDav
-                if (webDav.enabled && webDav.serverUrl.isNotBlank()) {
+                if (syncEngine.validateSyncScope(webDav) == null) {
                     runCatching { webDavClient.deleteResource(webDav, relativePath) }
                 }
                 val tree = localRepo.loadTree()
@@ -451,11 +461,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             it.copy(
                                 activeFilePath = null,
                                 textFieldValue = TextFieldValue(""),
-                                stats = TextStatistics.compute("")
+                                stats = TextStatistics.compute(""),
+                                hasUnsavedChanges = false
                             )
                         }
                     }
                 }
+                refreshActiveLibrarySearch()
             }.onFailure { err ->
                 showTransientStatus(err.message ?: "刪除失敗")
             }
@@ -464,9 +476,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun syncAllWebDav(silent: Boolean = false) {
         val config = _uiState.value.settings.webDav
-        if (!config.enabled || config.serverUrl.isBlank()) {
+        val scopeError = syncEngine.validateSyncScope(config)
+        if (scopeError != null) {
             if (!silent) {
-                openSettings(initialTab = 1)
+                if (!config.enabled || config.serverUrl.isBlank()) {
+                    openSettings(initialTab = 1)
+                } else {
+                    showTransientStatus(scopeError)
+                    openSettings(initialTab = 1)
+                }
             }
             return
         }
@@ -477,7 +495,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val summary = syncEngine.syncAll(config)
             val tree = localRepo.loadTree()
 
-            // Reload active file if it was updated from remote without conflict
+            // Reload active file if updated from remote, or open first synced file if workspace was empty
             val activePath = _uiState.value.activeFilePath
             if (activePath != null && summary.downloadedCount > 0 && summary.conflicts.none { it.relativePath == activePath }) {
                 val diskContent = localRepo.readFile(activePath)
@@ -491,6 +509,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
+            } else if (activePath == null && summary.downloadedCount > 0) {
+                localRepo.listAllMarkdownFiles().firstOrNull()?.relativePath?.let { firstSynced ->
+                    openFile(firstSynced)
+                }
             }
 
             val stamp = timeFormatter.format(Date(summary.completedAt))
@@ -502,6 +524,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     conflicts = summary.conflicts
                 )
             }
+            refreshActiveLibrarySearch()
 
             if (!silent || summary.errors.isNotEmpty() || summary.conflicts.isNotEmpty()) {
                 val msg = when {
@@ -519,7 +542,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val path = state.activeFilePath ?: return
         val config = state.settings.webDav
-        if (!config.enabled || config.serverUrl.isBlank() || state.isSyncing) return
+        if (syncEngine.validateSyncScope(config) != null || state.isSyncing) return
 
         viewModelScope.launch {
             flushSaveNow()
@@ -733,6 +756,197 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         onSuccess = { msg -> "✓ $msg" },
                         onFailure = { err -> "✗ ${err.message}" }
                     )
+                )
+            }
+        }
+    }
+
+    // --- WebDAV Remote Folder Browser Actions ---
+
+    fun openWebDavFolderBrowser(draftConfig: WebDavConfig) {
+        activeBrowserConfig = draftConfig
+        val initialPath = draftConfig.displayRemoteFolderPath
+        _uiState.update {
+            it.copy(
+                webDavBrowserState = WebDavFolderBrowserState(
+                    isOpen = true,
+                    currentPath = initialPath,
+                    folders = emptyList(),
+                    isLoading = true,
+                    error = null
+                )
+            )
+        }
+        loadWebDavBrowserDirectory(initialPath, fallbackToRootOnFailure = initialPath != "/")
+    }
+
+    fun navigateWebDavBrowser(path: String) {
+        val normalized = path.trim().trim('/').let { if (it.isEmpty()) "/" else "/$it" }
+        loadWebDavBrowserDirectory(normalized, fallbackToRootOnFailure = false)
+    }
+
+    fun navigateWebDavBrowserUp() {
+        val current = _uiState.value.webDavBrowserState.currentPath.trim().trim('/')
+        if (current.isEmpty()) return
+        val parent = current.substringBeforeLast('/', "")
+        val parentPath = if (parent.isEmpty()) "/" else "/$parent"
+        loadWebDavBrowserDirectory(parentPath, fallbackToRootOnFailure = false)
+    }
+
+    fun refreshWebDavBrowser() {
+        val current = _uiState.value.webDavBrowserState.currentPath
+        loadWebDavBrowserDirectory(current, fallbackToRootOnFailure = false)
+    }
+
+    fun createWebDavRemoteFolder(folderName: String) {
+        val config = activeBrowserConfig ?: _uiState.value.settings.webDav
+        val parentPath = _uiState.value.webDavBrowserState.currentPath
+        webDavBrowseJob?.cancel()
+        webDavBrowseJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    webDavBrowserState = it.webDavBrowserState.copy(
+                        isCreatingFolder = true,
+                        error = null
+                    )
+                )
+            }
+            val created = webDavClient.createRemoteSubfolder(config, parentPath, folderName)
+            created.onSuccess { newFolderPath ->
+                _uiState.update {
+                    it.copy(
+                        webDavBrowserState = it.webDavBrowserState.copy(isCreatingFolder = false)
+                    )
+                }
+                showTransientStatus("已於雲端建立資料夾：$newFolderPath")
+                loadWebDavBrowserDirectory(newFolderPath, fallbackToRootOnFailure = false)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        webDavBrowserState = it.webDavBrowserState.copy(
+                            isCreatingFolder = false,
+                            error = err.message ?: "建立雲端資料夾失敗"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectWebDavBrowserFolder(selectedPath: String) {
+        val normalized = selectedPath.trim().trim('/').let { if (it.isEmpty()) "/" else "/$it" }
+        val baseConfig = activeBrowserConfig ?: _uiState.value.settings.webDav
+        val updated = baseConfig.copy(remoteRootPath = normalized)
+        activeBrowserConfig = null
+        _uiState.update {
+            it.copy(
+                webDavBrowserState = WebDavFolderBrowserState(isOpen = false),
+                settings = it.settings.copy(webDav = updated)
+            )
+        }
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(webDav = updated) }
+            showTransientStatus("已指定 WebDAV 同步資料夾：$normalized")
+        }
+    }
+
+    fun closeWebDavFolderBrowser() {
+        webDavBrowseJob?.cancel()
+        activeBrowserConfig = null
+        _uiState.update {
+            it.copy(webDavBrowserState = WebDavFolderBrowserState(isOpen = false))
+        }
+    }
+
+    private fun loadWebDavBrowserDirectory(path: String, fallbackToRootOnFailure: Boolean) {
+        val config = activeBrowserConfig ?: _uiState.value.settings.webDav
+        val normalized = path.trim().trim('/').let { if (it.isEmpty()) "/" else "/$it" }
+        webDavBrowseJob?.cancel()
+        webDavBrowseJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    webDavBrowserState = it.webDavBrowserState.copy(
+                        isOpen = true,
+                        currentPath = normalized,
+                        isLoading = true,
+                        error = null
+                    )
+                )
+            }
+            val result = webDavClient.listRemoteFolders(config, normalized)
+            result.onSuccess { folders ->
+                _uiState.update {
+                    it.copy(
+                        webDavBrowserState = it.webDavBrowserState.copy(
+                            currentPath = normalized,
+                            folders = folders,
+                            isLoading = false,
+                            error = null
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                if (fallbackToRootOnFailure && normalized != "/") {
+                    loadWebDavBrowserDirectory("/", fallbackToRootOnFailure = false)
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            webDavBrowserState = it.webDavBrowserState.copy(
+                                currentPath = normalized,
+                                folders = emptyList(),
+                                isLoading = false,
+                                error = err.message ?: "讀取雲端資料夾失敗"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Library Full-Text Search Actions ---
+
+    fun updateLibrarySearchQuery(query: String) {
+        _uiState.update {
+            it.copy(
+                librarySearchQuery = query,
+                isSearchingLibrary = query.isNotBlank(),
+                librarySearchResults = if (query.isBlank()) emptyList() else it.librarySearchResults
+            )
+        }
+        librarySearchJob?.cancel()
+        if (query.isBlank()) return
+
+        librarySearchJob = viewModelScope.launch {
+            delay(150)
+            executeLibrarySearch(query)
+        }
+    }
+
+    private fun refreshActiveLibrarySearch() {
+        val query = _uiState.value.librarySearchQuery
+        if (query.isBlank()) return
+        librarySearchJob?.cancel()
+        librarySearchJob = viewModelScope.launch {
+            executeLibrarySearch(query)
+        }
+    }
+
+    private suspend fun executeLibrarySearch(query: String) {
+        val state = _uiState.value
+        val activeUnsavedPath = if (state.hasUnsavedChanges) state.activeFilePath else null
+        val activeUnsavedContent = if (state.hasUnsavedChanges) state.textFieldValue.text else null
+        val results = localRepo.searchAllFiles(
+            query = query,
+            activeUnsavedPath = activeUnsavedPath,
+            activeUnsavedContent = activeUnsavedContent
+        )
+        // Guard against stale results if query changed while scanning disk
+        if (_uiState.value.librarySearchQuery == query) {
+            _uiState.update {
+                it.copy(
+                    librarySearchResults = results,
+                    isSearchingLibrary = false
                 )
             }
         }

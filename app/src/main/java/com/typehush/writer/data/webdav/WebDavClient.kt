@@ -89,7 +89,12 @@ class WebDavClient(
                 } else {
                     ""
                 }
-                return@runCatching "連接成功（HTTP $serverStatusCode）：已連至根目錄 $serverRootUrl$folderHint"
+                val scopeHint = if (config.syncSpecificFolderOnly) {
+                    "\n提示：已開啟「僅同步指定資料夾」，請點擊「瀏覽雲端資料夾」指定專屬目錄"
+                } else {
+                    ""
+                }
+                return@runCatching "連接成功（HTTP $serverStatusCode）：已連至根目錄 $serverRootUrl$folderHint$scopeHint"
             }
 
             // Step 3: Verify or create the configured remote subfolder
@@ -109,9 +114,9 @@ class WebDavClient(
                         } catch (e: IOException) {
                             val isJianguoyun = targetUrl.contains("dav.jianguoyun.com", ignoreCase = true)
                             val extra = if (isJianguoyun) {
-                                "（帳號認證已通過，但堅果雲 /dav/ 根目錄通常禁止直接建立頂層資料夾，請改填既有目錄如 /我的坚果云/Novels，或先填 / 連至根目錄）"
+                                "（帳號認證已通過，但堅果雲 /dav/ 根目錄通常禁止直接建立頂層資料夾，請點擊「瀏覽雲端資料夾」進入「我的坚果云」後再選擇或新建子資料夾）"
                             } else {
-                                "（帳號認證已通過，但無法自動建立此目錄，請先手動建立或改填 /）"
+                                "（帳號認證已通過，但無法自動建立此目錄，請點擊「瀏覽雲端資料夾」選擇既有目錄）"
                             }
                             throw IOException("${e.message}$extra", e)
                         }
@@ -123,6 +128,83 @@ class WebDavClient(
                     else -> throw IOException(
                         "目標目錄回應異常（HTTP ${response.code} ${response.message}）；請求網址：$targetUrl"
                     )
+                }
+            }
+        }
+    }
+
+    /**
+     * Lists immediate subdirectories under [parentRemotePath] (relative to the WebDAV server root),
+     * enabling the user to interactively browse and select a specific folder to sync.
+     */
+    suspend fun listRemoteFolders(
+        config: WebDavConfig,
+        parentRemotePath: String = "/"
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanParent = parentRemotePath.trim().trim('/')
+            val rootScopedConfig = config.copy(remoteRootPath = "/")
+            val entries = listDirectory(rootScopedConfig, cleanParent)
+            entries
+                .asSequence()
+                .filter { it.isDirectory }
+                .map { resource ->
+                    if (cleanParent.isEmpty()) {
+                        resource.relativePath.substringBefore('/')
+                    } else {
+                        resource.relativePath
+                            .removePrefix("$cleanParent/")
+                            .substringBefore('/')
+                    }
+                }
+                .filter { it.isNotBlank() && !it.startsWith(".") }
+                .distinct()
+                .sortedBy { it.lowercase(Locale.getDefault()) }
+                .toList()
+        }
+    }
+
+    /**
+     * Creates a new subfolder inside [parentRemotePath] on the WebDAV server and returns
+     * its normalized remote folder path (e.g. "/我的坚果云/TypeHush").
+     */
+    suspend fun createRemoteSubfolder(
+        config: WebDavConfig,
+        parentRemotePath: String,
+        folderName: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanName = folderName.trim().replace(Regex("[/\\\\:*?\"<>|]"), "_")
+            require(cleanName.isNotBlank() && cleanName != "." && cleanName != "..") {
+                "資料夾名稱無效"
+            }
+            val cleanParent = parentRemotePath.trim().trim('/')
+            val fullRelative = if (cleanParent.isEmpty()) cleanName else "$cleanParent/$cleanName"
+            val rootScopedConfig = config.copy(remoteRootPath = "/")
+            val targetUrl = buildRemoteUrl(rootScopedConfig, fullRelative, trailingSlash = true)
+            val client = clientFor(rootScopedConfig)
+
+            val mkcolRequest = baseRequestBuilder(targetUrl, rootScopedConfig)
+                .method("MKCOL", ByteArray(0).toRequestBody(null))
+                .build()
+
+            client.newCall(mkcolRequest).execute().use { response ->
+                when (response.code) {
+                    200, 201, 204, 301, 405, 409 -> "/$fullRelative"
+                    401 -> throw buildAuthError(rootScopedConfig, targetUrl, response)
+                    403 -> {
+                        if (directoryExists(client, targetUrl, rootScopedConfig)) {
+                            "/$fullRelative"
+                        } else {
+                            val hint = if (cleanParent.isEmpty() && targetUrl.contains("dav.jianguoyun.com", ignoreCase = true)) {
+                                "（堅果雲不允許在 /dav/ 根目錄新建資料夾，請先進入「我的坚果云」後再新建）"
+                            } else {
+                                ""
+                            }
+                            throw IOException("建立資料夾失敗（HTTP 403）：權限不足$hint")
+                        }
+                    }
+                    else -> throw IOException("建立資料夾失敗（HTTP ${response.code} ${response.message}）")
                 }
             }
         }
@@ -176,6 +258,9 @@ class WebDavClient(
             clientFor(config).newCall(request).execute().use { response ->
                 if (response.code == 404) {
                     return@withContext emptyList()
+                }
+                if (response.code == 401) {
+                    throw buildAuthError(config, url, response)
                 }
                 if (response.code !in 200..299) {
                     throw IOException("PROPFIND 失敗（HTTP ${response.code}）：$url")
@@ -355,13 +440,16 @@ class WebDavClient(
                     decodedHrefPath.removePrefix("$rootBasePath/")
                 decodedHrefPath == rootBasePath -> continue
                 else -> {
-                    // Some WebDAV servers strip server prefix or return partial path; try fallback matching
+                    // Some WebDAV servers strip server prefix or return partial path; match strictly on segment boundaries
                     val fallbackMarker = config.remoteRootPath.trim('/')
-                    val idx = if (fallbackMarker.isNotEmpty()) decodedHrefPath.indexOf(fallbackMarker) else -1
-                    if (idx >= 0) {
-                        decodedHrefPath.substring(idx + fallbackMarker.length).trim('/')
-                    } else {
-                        continue
+                    when {
+                        fallbackMarker.isEmpty() -> continue
+                        decodedHrefPath == fallbackMarker -> continue
+                        decodedHrefPath.startsWith("$fallbackMarker/") ->
+                            decodedHrefPath.removePrefix("$fallbackMarker/")
+                        decodedHrefPath.contains("/$fallbackMarker/") ->
+                            decodedHrefPath.substringAfter("/$fallbackMarker/")
+                        else -> continue
                     }
                 }
             }.trim('/')

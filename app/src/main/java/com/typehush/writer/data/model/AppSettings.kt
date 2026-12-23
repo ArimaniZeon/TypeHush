@@ -35,9 +35,19 @@ data class WebDavConfig(
     val serverUrl: String = "",
     val username: String = "",
     val password: String = "",
-    val remoteRootPath: String = "/",
-    val autoSyncEnabled: Boolean = true
-)
+    val remoteRootPath: String = "",
+    val autoSyncEnabled: Boolean = true,
+    val syncSpecificFolderOnly: Boolean = true
+) {
+    val trimmedRemoteFolder: String
+        get() = remoteRootPath.trim().trim('/')
+
+    val hasSpecificRemoteFolder: Boolean
+        get() = trimmedRemoteFolder.isNotEmpty()
+
+    val displayRemoteFolderPath: String
+        get() = if (trimmedRemoteFolder.isEmpty()) "/" else "/$trimmedRemoteFolder"
+}
 
 @Serializable
 enum class AiProviderType(val displayName: String) {

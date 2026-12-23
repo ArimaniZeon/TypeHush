@@ -25,6 +25,7 @@ import com.typehush.writer.ui.MainViewModel
 import com.typehush.writer.ui.ai.AiAssistantSheet
 import com.typehush.writer.ui.components.ConflictResolutionDialog
 import com.typehush.writer.ui.components.OtaUpdateDialog
+import com.typehush.writer.ui.components.WebDavFolderPickerDialog
 import com.typehush.writer.ui.drawer.ChapterTreeDrawer
 import com.typehush.writer.ui.editor.EditorScreen
 import com.typehush.writer.ui.settings.SettingsScreen
@@ -103,6 +104,7 @@ private fun TypeHushApp(
             onUpdateEditor = viewModel::updateEditorSettings,
             onUpdateWebDav = viewModel::updateWebDavConfig,
             onTestWebDav = viewModel::testWebDavConnection,
+            onBrowseWebDavFolders = viewModel::openWebDavFolderBrowser,
             onSyncNow = { viewModel.syncAllWebDav(silent = false) },
             onSelectAiProfile = viewModel::selectAiProfile,
             onSaveAiProfile = viewModel::saveAiProfile,
@@ -132,6 +134,14 @@ private fun TypeHushApp(
                     webDavEnabled = state.settings.webDav.enabled,
                     isSyncing = state.isSyncing,
                     lastSyncLabel = state.lastSyncLabel,
+                    searchQuery = state.librarySearchQuery,
+                    searchResults = state.librarySearchResults,
+                    isSearching = state.isSearchingLibrary,
+                    onSearchQueryChange = viewModel::updateLibrarySearchQuery,
+                    onSelectSearchMatch = { path, start, end ->
+                        viewModel.openFile(path, selectionStart = start, selectionEnd = end)
+                        scope.launch { drawerState.close() }
+                    },
                     onSelectFile = { path ->
                         viewModel.openFile(path)
                         scope.launch { drawerState.close() }
@@ -156,6 +166,7 @@ private fun TypeHushApp(
         ) {
             EditorScreen(
                 chapterTitle = state.activeFileName,
+                hasActiveFile = state.activeFilePath != null,
                 textFieldValue = state.textFieldValue,
                 stats = state.stats,
                 editorSettings = state.settings.editor,
@@ -168,6 +179,8 @@ private fun TypeHushApp(
                 onValueChange = viewModel::onEditorValueChange,
                 onToolbarAction = viewModel::handleToolbarAction,
                 onOpenDrawer = { scope.launch { drawerState.open() } },
+                onCreateFirstChapter = { title -> viewModel.createChapter(null, title) },
+                onOpenWebDavSettings = { viewModel.openSettings(initialTab = 1) },
                 onToggleFullscreen = viewModel::toggleFullscreen,
                 onTogglePreview = viewModel::togglePreviewMode,
                 onOpenAiAssistant = viewModel::openAiSheet,
@@ -210,6 +223,19 @@ private fun TypeHushApp(
                 onDismiss = viewModel::dismissCurrentConflict
             )
         }
+    }
+
+    if (state.webDavBrowserState.isOpen) {
+        WebDavFolderPickerDialog(
+            browserState = state.webDavBrowserState,
+            requireSpecificFolder = state.settings.webDav.syncSpecificFolderOnly,
+            onNavigateTo = viewModel::navigateWebDavBrowser,
+            onNavigateUp = viewModel::navigateWebDavBrowserUp,
+            onRefresh = viewModel::refreshWebDavBrowser,
+            onCreateSubfolder = viewModel::createWebDavRemoteFolder,
+            onSelectCurrentFolder = viewModel::selectWebDavBrowserFolder,
+            onDismiss = viewModel::closeWebDavFolderBrowser
+        )
     }
 
     if (state.showUpdateDialog) {

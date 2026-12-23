@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
@@ -39,14 +40,23 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +65,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,6 +85,7 @@ enum class TopSyncIndicator {
 @Composable
 fun EditorScreen(
     chapterTitle: String,
+    hasActiveFile: Boolean,
     textFieldValue: TextFieldValue,
     stats: NovelTextStats,
     editorSettings: EditorSettings,
@@ -86,6 +98,8 @@ fun EditorScreen(
     onValueChange: (TextFieldValue) -> Unit,
     onToolbarAction: (QuickToolbarAction) -> Unit,
     onOpenDrawer: () -> Unit,
+    onCreateFirstChapter: (title: String) -> Unit,
+    onOpenWebDavSettings: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onTogglePreview: () -> Unit,
     onOpenAiAssistant: () -> Unit,
@@ -101,6 +115,7 @@ fun EditorScreen(
         handleColor = palette.accent,
         backgroundColor = palette.selectionBackground
     )
+    var showCreateFirstChapterDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -138,7 +153,7 @@ fun EditorScreen(
                             .padding(horizontal = 4.dp)
                     ) {
                         Text(
-                            text = chapterTitle.removeSuffix(".md"),
+                            text = if (hasActiveFile) chapterTitle.removeSuffix(".md") else "TypeHush",
                             color = palette.inkPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -146,7 +161,11 @@ fun EditorScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = statusMessage ?: "${stats.novelWordCount} 字 · 約 ${stats.estimatedReadMinutes} 分鐘",
+                            text = statusMessage ?: if (hasActiveFile) {
+                                "${stats.novelWordCount} 字 · 約 ${stats.estimatedReadMinutes} 分鐘"
+                            } else {
+                                "空白工作區"
+                            },
                             color = palette.inkSecondary,
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -221,63 +240,109 @@ fun EditorScreen(
             }
         }
 
-        // Main Distraction-Free Writing / Preview Canvas
+        // Main Distraction-Free Writing / Preview Canvas (or clean empty workspace state)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(scrollState)
-                    .padding(
-                        horizontal = editorSettings.horizontalPaddingDp.dp,
-                        vertical = if (isFullscreen) 28.dp else 18.dp
+            if (!hasActiveFile) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 32.dp)
+                        .navigationBarsPadding(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "空白工作區",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.inkPrimary
                     )
-            ) {
-                if (isPreviewMode) {
-                    MarkdownNovelPreview(
-                        markdown = textFieldValue.text,
-                        editorSettings = editorSettings
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "目前尚無任何章節或檔案。\n您可以立即建立第一篇小說，或連結 WebDAV 同步指定雲端資料夾。",
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                        color = palette.inkSecondary,
+                        textAlign = TextAlign.Center
                     )
-                } else {
-                    CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
-                        BasicTextField(
-                            value = textFieldValue,
-                            onValueChange = onValueChange,
-                            modifier = Modifier.fillMaxWidth(),
-                            textStyle = TextStyle(
-                                color = palette.inkPrimary,
-                                fontSize = editorSettings.fontSizeSp.sp,
-                                lineHeight = (editorSettings.fontSizeSp * editorSettings.lineHeightMultiplier).sp,
-                                fontFamily = fontFamily
-                            ),
-                            cursorBrush = SolidColor(palette.cursorColor),
-                            decorationBox = { innerTextField ->
-                                Box(modifier = Modifier.fillMaxWidth()) {
-                                    if (textFieldValue.text.isEmpty()) {
-                                        Text(
-                                            text = "從這裡開始落筆……",
-                                            style = TextStyle(
-                                                color = palette.inkSecondary.copy(alpha = 0.55f),
-                                                fontSize = editorSettings.fontSizeSp.sp,
-                                                fontFamily = fontFamily
+                    Spacer(modifier = Modifier.height(22.dp))
+                    Button(
+                        onClick = { showCreateFirstChapterDialog = true },
+                        modifier = Modifier.fillMaxWidth(0.76f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("建立第一章節")
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onOpenWebDavSettings,
+                        modifier = Modifier.fillMaxWidth(0.76f)
+                    ) {
+                        Text("設定 WebDAV 指定資料夾同步")
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
+                        .padding(
+                            horizontal = editorSettings.horizontalPaddingDp.dp,
+                            vertical = if (isFullscreen) 28.dp else 18.dp
+                        )
+                ) {
+                    if (isPreviewMode) {
+                        MarkdownNovelPreview(
+                            markdown = textFieldValue.text,
+                            editorSettings = editorSettings
+                        )
+                    } else {
+                        CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+                            BasicTextField(
+                                value = textFieldValue,
+                                onValueChange = onValueChange,
+                                modifier = Modifier.fillMaxWidth(),
+                                textStyle = TextStyle(
+                                    color = palette.inkPrimary,
+                                    fontSize = editorSettings.fontSizeSp.sp,
+                                    lineHeight = (editorSettings.fontSizeSp * editorSettings.lineHeightMultiplier).sp,
+                                    fontFamily = fontFamily
+                                ),
+                                cursorBrush = SolidColor(palette.cursorColor),
+                                decorationBox = { innerTextField ->
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        if (textFieldValue.text.isEmpty()) {
+                                            Text(
+                                                text = "從這裡開始落筆……",
+                                                style = TextStyle(
+                                                    color = palette.inkSecondary.copy(alpha = 0.55f),
+                                                    fontSize = editorSettings.fontSizeSp.sp,
+                                                    fontFamily = fontFamily
+                                                )
                                             )
-                                        )
+                                        }
+                                        innerTextField()
                                     }
-                                    innerTextField()
                                 }
-                            }
+                            )
+                        }
+
+                        // Typewriter bottom breathing room so the active line stays comfortably mid-screen
+                        Spacer(
+                            modifier = Modifier.height(
+                                if (editorSettings.typewriterMode) 360.dp else 120.dp
+                            )
                         )
                     }
-
-                    // Typewriter bottom breathing room so the active line stays comfortably mid-screen
-                    Spacer(
-                        modifier = Modifier.height(
-                            if (editorSettings.typewriterMode) 360.dp else 120.dp
-                        )
-                    )
                 }
             }
 
@@ -339,8 +404,8 @@ fun EditorScreen(
             }
         }
 
-        // Quick Writing Toolbar pinned cleanly above keyboard (hidden in Preview mode)
-        if (!isPreviewMode) {
+        // Quick Writing Toolbar pinned cleanly above keyboard (hidden in Preview mode or empty workspace)
+        if (hasActiveFile && !isPreviewMode) {
             QuickWritingToolbar(
                 canUndo = canUndo,
                 canRedo = canRedo,
@@ -354,5 +419,39 @@ fun EditorScreen(
                 modifier = Modifier.then(if (isFullscreen) Modifier else Modifier.navigationBarsPadding())
             )
         }
+    }
+
+    if (showCreateFirstChapterDialog) {
+        var title by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateFirstChapterDialog = false },
+            title = { Text("建立新章節 (.md)") },
+            text = {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("章節名稱（例：第一章）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = title.isNotBlank(),
+                    onClick = {
+                        val trimmed = title.trim()
+                        showCreateFirstChapterDialog = false
+                        onCreateFirstChapter(trimmed)
+                    }
+                ) {
+                    Text("建立", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateFirstChapterDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
     }
 }

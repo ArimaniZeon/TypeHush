@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -95,6 +96,7 @@ fun SettingsScreen(
     onUpdateEditor: (EditorSettings) -> Unit,
     onUpdateWebDav: (WebDavConfig) -> Unit,
     onTestWebDav: (WebDavConfig) -> Unit,
+    onBrowseWebDavFolders: (WebDavConfig) -> Unit,
     onSyncNow: () -> Unit,
     onSelectAiProfile: (String) -> Unit,
     onSaveAiProfile: (AiProfile) -> Unit,
@@ -176,6 +178,7 @@ fun SettingsScreen(
                 testResult = webDavTestResult,
                 onSave = onUpdateWebDav,
                 onTest = onTestWebDav,
+                onBrowseFolders = onBrowseWebDavFolders,
                 onSyncNow = onSyncNow
             )
 
@@ -322,6 +325,7 @@ private fun WebDavSettingsTab(
     testResult: String?,
     onSave: (WebDavConfig) -> Unit,
     onTest: (WebDavConfig) -> Unit,
+    onBrowseFolders: (WebDavConfig) -> Unit,
     onSyncNow: () -> Unit
 ) {
     val palette = LocalTypeHushPalette.current
@@ -331,19 +335,33 @@ private fun WebDavSettingsTab(
     var password by remember(config) { mutableStateOf(config.password) }
     var remoteRoot by remember(config) { mutableStateOf(config.remoteRootPath) }
     var autoSync by remember(config) { mutableStateOf(config.autoSyncEnabled) }
+    var syncSpecificFolderOnly by remember(config) { mutableStateOf(config.syncSpecificFolderOnly) }
     var passwordVisible by remember { mutableStateOf(false) }
 
     fun sanitizeInput(raw: String): String =
         raw.trim { it <= ' ' || it == '\u00A0' || it == '\u200B' || it == '\uFEFF' }
+
+    fun normalizedRemotePath(raw: String, requireFolder: Boolean): String {
+        val cleaned = sanitizeInput(raw).trim('/')
+        return when {
+            cleaned.isNotEmpty() -> "/$cleaned"
+            requireFolder -> ""
+            else -> "/"
+        }
+    }
 
     fun currentDraft() = WebDavConfig(
         enabled = enabled,
         serverUrl = sanitizeInput(serverUrl),
         username = sanitizeInput(username),
         password = sanitizeInput(password),
-        remoteRootPath = sanitizeInput(remoteRoot).ifEmpty { "/" },
-        autoSyncEnabled = autoSync
+        remoteRootPath = normalizedRemotePath(remoteRoot, syncSpecificFolderOnly),
+        autoSyncEnabled = autoSync,
+        syncSpecificFolderOnly = syncSpecificFolderOnly
     )
+
+    val cleanedFolder = sanitizeInput(remoteRoot).trim('/')
+    val missingRequiredFolder = syncSpecificFolderOnly && cleanedFolder.isEmpty()
 
     Column(
         modifier = Modifier
@@ -367,20 +385,6 @@ private fun WebDavSettingsTab(
             onValueChange = { serverUrl = it },
             label = { Text("伺服器網址 (Server URL)") },
             placeholder = { Text("例如 https://dav.jianguoyun.com/dav") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
-                keyboardType = KeyboardType.Uri
-            ),
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        OutlinedTextField(
-            value = remoteRoot,
-            onValueChange = { remoteRoot = it },
-            label = { Text("遠端小說目錄路徑（留空或 / 連至根目錄）") },
-            placeholder = { Text("例如 / 或 /我的坚果云/Novels") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.None,
@@ -425,9 +429,100 @@ private fun WebDavSettingsTab(
             modifier = Modifier.fillMaxWidth()
         )
 
+        HorizontalDivider(color = palette.divider)
+
+        SectionLabel("同步範圍（指定雲端資料夾）")
+
+        ToggleRow(
+            title = "僅同步指定雲端資料夾（避免全盤同步）",
+            subtitle = "開啟後僅與下方指定的專屬資料夾雙向同步，不會掃描或同步整個雲端硬碟",
+            checked = syncSpecificFolderOnly,
+            onCheckedChange = { checked ->
+                syncSpecificFolderOnly = checked
+                if (!checked && remoteRoot.isBlank()) {
+                    remoteRoot = "/"
+                } else if (checked && remoteRoot.trim() == "/") {
+                    remoteRoot = ""
+                }
+            }
+        )
+
+        // Scope summary banner
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = if (missingRequiredFolder || (!syncSpecificFolderOnly && cleanedFolder.isEmpty())) {
+                palette.accentSoft
+            } else {
+                palette.surfaceElevated
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.8.dp, palette.divider, RoundedCornerShape(10.dp))
+        ) {
+            val scopeText = when {
+                syncSpecificFolderOnly && cleanedFolder.isNotEmpty() ->
+                    "✓ 僅同步指定資料夾：/$cleanedFolder（已隔離雲端硬碟其他目錄）"
+                syncSpecificFolderOnly ->
+                    "⚠ 尚未指定同步資料夾：請點擊下方「瀏覽並選擇雲端資料夾」或手動輸入路徑，指定前不會執行同步"
+                cleanedFolder.isEmpty() ->
+                    "⚠ 全盤同步模式：將同步伺服器根目錄 / 下所有支援的文字檔"
+                else ->
+                    "目前同步目錄：/$cleanedFolder"
+            }
+            Text(
+                text = scopeText,
+                color = palette.inkPrimary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(11.dp)
+            )
+        }
+
+        OutlinedTextField(
+            value = remoteRoot,
+            onValueChange = { remoteRoot = it },
+            label = {
+                Text(
+                    if (syncSpecificFolderOnly) {
+                        "指定雲端同步資料夾路徑（必填）"
+                    } else {
+                        "遠端目錄路徑（留空或 / 連至根目錄）"
+                    }
+                )
+            },
+            placeholder = { Text("例如 /我的坚果云/TypeHush 或 /Novels") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Uri
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        OutlinedButton(
+            enabled = serverUrl.isNotBlank(),
+            onClick = {
+                val draft = currentDraft()
+                onSave(draft)
+                onBrowseFolders(draft)
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.FolderOpen,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("瀏覽並選擇雲端資料夾")
+        }
+
+        HorizontalDivider(color = palette.divider)
+
         ToggleRow(
             title = "編輯停止後自動同步",
-            subtitle = "本地自動保存後約 5 秒於背景同步至 WebDAV（離線優先，失敗不影響本地手稿）",
+            subtitle = "本地自動保存後約 5 秒於背景同步至指定雲端資料夾（離線優先，失敗不影響本地手稿）",
             checked = autoSync,
             onCheckedChange = { autoSync = it }
         )
@@ -462,13 +557,22 @@ private fun WebDavSettingsTab(
 
         if (enabled && serverUrl.isNotBlank()) {
             OutlinedButton(
+                enabled = !missingRequiredFolder,
                 onClick = {
                     onSave(currentDraft())
                     onSyncNow()
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("立即執行雙向全量同步")
+                Text(
+                    if (missingRequiredFolder) {
+                        "請先指定雲端資料夾再執行同步"
+                    } else if (cleanedFolder.isNotEmpty()) {
+                        "立即與 /$cleanedFolder 雙向同步"
+                    } else {
+                        "立即執行雙向全量同步"
+                    }
+                )
             }
         }
 
@@ -488,7 +592,7 @@ private fun WebDavSettingsTab(
         }
 
         Text(
-            text = "提示：若使用堅果雲，請在網頁版「安全選項」建立第三方應用專用密碼；所有憑證均以 Android Keystore AES-256-GCM 加密儲存於本機。",
+            text = "提示：建議先填寫網址與帳密，點擊「瀏覽並選擇雲端資料夾」直接進入雲端目錄並選擇或新建專屬小說資料夾（如 /我的坚果云/TypeHush）；所有憑證均以 Android Keystore AES-256-GCM 加密儲存於本機。",
             color = palette.inkSecondary,
             fontSize = 12.sp,
             lineHeight = 18.sp

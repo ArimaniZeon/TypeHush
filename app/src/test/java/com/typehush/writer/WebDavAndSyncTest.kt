@@ -371,4 +371,130 @@ class WebDavAndSyncTest {
             readOnlyRootServer.shutdown()
         }
     }
+
+    @Test
+    fun `blocks syncing whole drive root when syncSpecificFolderOnly is enabled`() = runTest {
+        val client = WebDavClient()
+        val engine = WebDavSyncEngine(localRepo, client)
+
+        val rootConfig = WebDavConfig(
+            enabled = true,
+            serverUrl = server.url("/dav").toString().trimEnd('/'),
+            username = "author",
+            password = "secret",
+            remoteRootPath = "/",
+            syncSpecificFolderOnly = true
+        )
+
+        val summary = engine.syncAll(rootConfig)
+        assertEquals(0, summary.uploadedCount)
+        assertEquals(0, summary.downloadedCount)
+        assertTrue(summary.errors.isNotEmpty())
+        assertTrue(summary.errors.first().contains("僅同步指定資料夾"))
+    }
+
+    @Test
+    fun `syncs only inside specified cloud folder and ignores other cloud folders`() = runTest {
+        val scopedServer = MockWebServer()
+        try {
+            scopedServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = URLDecoder.decode(request.path.orEmpty(), "UTF-8")
+                    return when {
+                        request.method == "MKCOL" -> MockResponse().setResponseCode(201)
+                        request.method == "PROPFIND" && path == "/dav/我的坚果云/TypeHush/" ->
+                            MockResponse().setResponseCode(207).setBody(
+                                """<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">
+                                  <d:response><d:href>/dav/%E6%88%91%E7%9A%84%E5%9D%9A%E6%9E%9C%E4%BA%91/TypeHush/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+                                  <d:response><d:href>/dav/%E6%88%91%E7%9A%84%E5%9D%9A%E6%9E%9C%E4%BA%91/TypeHush/%E7%AC%AC%E4%B8%80%E7%AB%A0.md</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"e1"</d:getetag></d:prop></d:propstat></d:response>
+                                  <d:response><d:href>/dav/%E6%88%91%E7%9A%84%E5%9D%9A%E6%9E%9C%E4%BA%91/TypeHushBackup/unrelated.md</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"e2"</d:getetag></d:prop></d:propstat></d:response>
+                                  <d:response><d:href>/dav/OtherFolder/private.md</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>"e3"</d:getetag></d:prop></d:propstat></d:response>
+                                </d:multistatus>"""
+                            )
+                        request.method == "GET" && path == "/dav/我的坚果云/TypeHush/第一章.md" ->
+                            MockResponse().setResponseCode(200).setHeader("ETag", "\"e1\"").setBody("# 第一章\n\n專屬資料夾內容")
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            scopedServer.start()
+
+            val client = WebDavClient()
+            val engine = WebDavSyncEngine(localRepo, client)
+            val config = WebDavConfig(
+                enabled = true,
+                serverUrl = scopedServer.url("/dav").toString().trimEnd('/'),
+                username = "author",
+                password = "secret",
+                remoteRootPath = "/我的坚果云/TypeHush",
+                syncSpecificFolderOnly = true
+            )
+
+            val summary = engine.syncAll(config)
+            assertTrue("Unexpected errors: ${summary.errors}", summary.errors.isEmpty())
+            assertEquals(1, summary.downloadedCount)
+            val files = localRepo.listAllMarkdownFiles()
+            assertEquals(listOf("第一章.md"), files.map { it.relativePath })
+            assertEquals("# 第一章\n\n專屬資料夾內容", localRepo.readFile("第一章.md"))
+        } finally {
+            scopedServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `listRemoteFolders and createRemoteSubfolder browse and create nested folders`() = runTest {
+        val browserServer = MockWebServer()
+        val createdPaths = mutableListOf<String>()
+        try {
+            browserServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = URLDecoder.decode(request.path.orEmpty(), "UTF-8")
+                    return when {
+                        request.method == "PROPFIND" && path == "/dav/" ->
+                            MockResponse().setResponseCode(207).setBody(
+                                """<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">
+                                  <d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+                                  <d:response><d:href>/dav/%E6%88%91%E7%9A%84%E5%9D%9A%E6%9E%9C%E4%BA%91/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+                                  <d:response><d:href>/dav/readme.md</d:href><d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat></d:response>
+                                </d:multistatus>"""
+                            )
+                        request.method == "PROPFIND" && path == "/dav/我的坚果云/" ->
+                            MockResponse().setResponseCode(207).setBody(
+                                """<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">
+                                  <d:response><d:href>/dav/%E6%88%91%E7%9A%84%E5%9D%9A%E6%9E%9C%E4%BA%91/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+                                  <d:response><d:href>/dav/%E6%88%91%E7%9A%84%E5%9D%9A%E6%9E%9C%E4%BA%91/Novels/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+                                  <d:response><d:href>/dav/%E6%88%91%E7%9A%84%E5%9D%9A%E6%9E%9C%E4%BA%91/Archive/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
+                                </d:multistatus>"""
+                            )
+                        request.method == "MKCOL" -> {
+                            createdPaths.add(path)
+                            MockResponse().setResponseCode(201)
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            browserServer.start()
+
+            val client = WebDavClient()
+            val config = WebDavConfig(
+                enabled = true,
+                serverUrl = browserServer.url("/dav").toString().trimEnd('/'),
+                username = "author",
+                password = "secret"
+            )
+
+            val rootFolders = client.listRemoteFolders(config, "/").getOrThrow()
+            assertEquals(listOf("我的坚果云"), rootFolders)
+
+            val nestedFolders = client.listRemoteFolders(config, "/我的坚果云").getOrThrow()
+            assertEquals(listOf("Archive", "Novels"), nestedFolders)
+
+            val created = client.createRemoteSubfolder(config, "/我的坚果云", "TypeHush").getOrThrow()
+            assertEquals("/我的坚果云/TypeHush", created)
+            assertEquals(listOf("/dav/我的坚果云/TypeHush/"), createdPaths)
+        } finally {
+            browserServer.shutdown()
+        }
+    }
 }

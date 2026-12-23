@@ -1,5 +1,7 @@
 package com.typehush.writer.data.storage
 
+import com.typehush.writer.data.model.LibrarySearchMatch
+import com.typehush.writer.data.model.LibrarySearchResult
 import com.typehush.writer.data.model.NovelNode
 import com.typehush.writer.data.model.SyncIndex
 import com.typehush.writer.data.model.SyncRecord
@@ -33,51 +35,112 @@ class LocalNovelRepository(
         }
     }
 
-    suspend fun ensureStarterWorkspaceIfEmpty(): String? = withContext(Dispatchers.IO) {
-        val existingFiles = listAllMarkdownFiles()
-        if (existingFiles.isNotEmpty()) {
-            return@withContext existingFiles.first().relativePath
+    /**
+     * Full-text search across every supported document (.md/.markdown/.txt) in the workspace.
+     * Matches both file names/paths and full document contents, returning highlighted preview snippets.
+     */
+    suspend fun searchAllFiles(
+        query: String,
+        activeUnsavedPath: String? = null,
+        activeUnsavedContent: String? = null,
+        maxSnippetsPerFile: Int = 3
+    ): List<LibrarySearchResult> = withContext(Dispatchers.IO) {
+        val needle = query.trim()
+        if (needle.isEmpty()) return@withContext emptyList()
+
+        val allFiles = listAllMarkdownFiles()
+        val results = mutableListOf<LibrarySearchResult>()
+
+        for (node in allFiles) {
+            val content = if (node.relativePath == activeUnsavedPath && activeUnsavedContent != null) {
+                activeUnsavedContent
+            } else {
+                readFile(node.relativePath)
+            }
+
+            val titleMatched = node.name.contains(needle, ignoreCase = true) ||
+                node.relativePath.contains(needle, ignoreCase = true)
+
+            val matches = mutableListOf<LibrarySearchMatch>()
+            var totalContentMatches = 0
+            var searchFrom = 0
+            var currentLine = 1
+            var lastCountedIndex = 0
+
+            while (searchFrom <= content.length - needle.length) {
+                val foundIdx = content.indexOf(needle, startIndex = searchFrom, ignoreCase = true)
+                if (foundIdx < 0) break
+
+                // Advance line counter incrementally from lastCountedIndex to foundIdx
+                for (i in lastCountedIndex until foundIdx) {
+                    if (content[i] == '\n') currentLine++
+                }
+                lastCountedIndex = foundIdx
+
+                totalContentMatches++
+                if (matches.size < maxSnippetsPerFile) {
+                    matches.add(buildMatchSnippet(content, foundIdx, needle.length, currentLine))
+                }
+                searchFrom = foundIdx + needle.length.coerceAtLeast(1)
+            }
+
+            if (titleMatched || totalContentMatches > 0) {
+                val folderPath = node.relativePath.substringBeforeLast('/', "")
+                results.add(
+                    LibrarySearchResult(
+                        relativePath = node.relativePath,
+                        fileName = node.name,
+                        folderPath = folderPath,
+                        titleMatched = titleMatched,
+                        totalMatchCount = totalContentMatches,
+                        matches = matches
+                    )
+                )
+            }
         }
 
-        val sampleDir = resolveSafeFile("範例小說")
-        sampleDir.mkdirs()
+        results.sortedWith(
+            compareByDescending<LibrarySearchResult> { it.totalMatchCount > 0 }
+                .thenByDescending { it.totalMatchCount }
+                .thenByDescending { it.titleMatched }
+                .thenBy { it.relativePath.lowercase() }
+        )
+    }
 
-        val chapter1Path = "範例小說/第一章_雨夜來客.md"
-        val chapter1Content = """
-            # 第一章 雨夜來客
+    private fun buildMatchSnippet(
+        content: String,
+        matchStart: Int,
+        matchLength: Int,
+        lineNumber: Int
+    ): LibrarySearchMatch {
+        val matchEnd = (matchStart + matchLength).coerceAtMost(content.length)
+        val lineStart = content.lastIndexOf('\n', (matchStart - 1).coerceAtLeast(0))
+            .let { if (it < 0) 0 else it + 1 }
+        val lineEnd = content.indexOf('\n', matchEnd).let { if (it < 0) content.length else it }
 
-            　　亥時剛過，青石巷裡便落起了細雨。
+        val contextBefore = 18
+        val contextAfter = 38
+        val sliceStart = maxOf(lineStart, matchStart - contextBefore)
+        val sliceEnd = minOf(lineEnd, matchEnd + contextAfter)
 
-            　　屋簷下的銅鈴被穿堂風撞得輕響，書案上的油燈搖曳不定，將紙頁上的墨跡拉出細長的影子。沈硯放下手中的狼毫，抬眸望向半掩的木窗。
+        val prefixEllipsis = if (sliceStart > lineStart) "…" else ""
+        val suffixEllipsis = if (sliceEnd < lineEnd) "…" else ""
+        val rawSlice = content.substring(sliceStart, sliceEnd)
+            .replace('\r', ' ')
+            .replace('\t', ' ')
 
-            　　「這場雨，怕是要下到天明。」他低聲自語。
+        val preview = prefixEllipsis + rawSlice + suffixEllipsis
+        val highlightStart = prefixEllipsis.length + (matchStart - sliceStart)
+        val highlightEnd = (highlightStart + (matchEnd - matchStart)).coerceIn(highlightStart, preview.length)
 
-            　　巷口忽然傳來一陣急促卻刻意壓低的腳步聲，踩碎了積水中的燈影。
-
-            ---
-
-            > **TypeHush 小貼士**：
-            > - 點擊右上角 **全屏圖標** 進入零干擾沉浸碼字模式。
-            > - 點擊 **AI 助手** 圖標，可直接帶入本章節內容讓 Gemini / OpenAI 幫你續寫、潤色或構思劇情。
-            > - 前往 **設定 → WebDAV 同步** 連結你的堅果雲、Nextcloud 或 NAS，隨時多端同步 `.md` 手稿。
-        """.trimIndent() + "\n"
-
-        val worldSettingPath = "範例小說/世界觀與角色設定.md"
-        val worldSettingContent = """
-            # 世界觀與角色設定
-
-            ## 主角
-            - **沈硯**：隱居於青石巷的古籍修復師，身世成謎。
-            - **性格**：沉靜寡言、觀察入微。
-
-            ## 伏筆清單
-            - 殘缺的《山河異志》下半卷下落
-            - 雨夜造訪者的真實身份
-        """.trimIndent() + "\n"
-
-        writeFile(chapter1Path, chapter1Content)
-        writeFile(worldSettingPath, worldSettingContent)
-        chapter1Path
+        return LibrarySearchMatch(
+            lineNumber = lineNumber,
+            linePreview = preview,
+            matchStartInFile = matchStart,
+            matchEndInFile = matchEnd,
+            highlightStartInPreview = highlightStart,
+            highlightEndInPreview = highlightEnd
+        )
     }
 
     suspend fun loadTree(syncIndex: SyncIndex? = null): List<NovelNode> = withContext(Dispatchers.IO) {

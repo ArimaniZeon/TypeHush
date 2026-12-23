@@ -21,9 +21,19 @@ class WebDavSyncEngine(
     private val webDavClient: WebDavClient
 ) {
 
-    suspend fun syncAll(config: WebDavConfig): SyncSummary {
+    fun validateSyncScope(config: WebDavConfig): String? {
         if (!config.enabled || config.serverUrl.isBlank()) {
-            return SyncSummary(errors = listOf("尚未啟用或配置 WebDAV 伺服器"))
+            return "尚未啟用或配置 WebDAV 伺服器"
+        }
+        if (config.syncSpecificFolderOnly && !config.hasSpecificRemoteFolder) {
+            return "已啟用「僅同步指定資料夾」保護：請先於設定中瀏覽並選擇雲端同步資料夾，避免同步整個雲端硬碟"
+        }
+        return null
+    }
+
+    suspend fun syncAll(config: WebDavConfig): SyncSummary {
+        validateSyncScope(config)?.let { reason ->
+            return SyncSummary(errors = listOf(reason))
         }
 
         val errors = mutableListOf<String>()
@@ -211,7 +221,7 @@ class WebDavSyncEngine(
     }
 
     suspend fun syncSingleFile(config: WebDavConfig, relativePath: String): Result<SyncConflict?> {
-        if (!config.enabled || config.serverUrl.isBlank()) {
+        if (validateSyncScope(config) != null) {
             return Result.success(null)
         }
         return runCatching {

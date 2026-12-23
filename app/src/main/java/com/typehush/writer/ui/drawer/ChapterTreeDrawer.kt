@@ -1,6 +1,7 @@
 package com.typehush.writer.ui.drawer
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,8 +18,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
@@ -41,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,10 +57,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.typehush.writer.data.model.LibrarySearchResult
 import com.typehush.writer.data.model.NovelNode
 import com.typehush.writer.data.model.SyncState
 import com.typehush.writer.ui.theme.LocalTypeHushPalette
@@ -72,6 +83,11 @@ fun ChapterTreeDrawer(
     webDavEnabled: Boolean,
     isSyncing: Boolean,
     lastSyncLabel: String?,
+    searchQuery: String,
+    searchResults: List<LibrarySearchResult>,
+    isSearching: Boolean,
+    onSearchQueryChange: (String) -> Unit,
+    onSelectSearchMatch: (relativePath: String, matchStart: Int?, matchEnd: Int?) -> Unit,
     onSelectFile: (String) -> Unit,
     onCreateChapter: (folderPath: String?, title: String) -> Unit,
     onCreateFolder: (parentPath: String?, name: String) -> Unit,
@@ -166,16 +182,143 @@ fun ChapterTreeDrawer(
                 }
             }
 
+            // Full-Text Library Search Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.canvasBackground)
+                    .border(0.8.dp, palette.divider, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "搜尋書庫",
+                    tint = palette.inkSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "搜尋全書庫文件與正文…",
+                            fontSize = 13.sp,
+                            color = palette.inkSecondary.copy(alpha = 0.65f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = palette.inkPrimary,
+                            fontSize = 13.sp
+                        ),
+                        cursorBrush = SolidColor(palette.cursorColor),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (isSearching) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 1.8.dp,
+                        color = palette.accent
+                    )
+                } else if (searchQuery.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "清除搜尋",
+                        tint = palette.inkSecondary,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable { onSearchQueryChange("") }
+                    )
+                }
+            }
+
             HorizontalDivider(color = palette.divider)
 
-            // File Tree List
+            // File Tree or Full-Text Search Results
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(vertical = 6.dp)
             ) {
-                if (flattened.isEmpty()) {
+                if (searchQuery.isNotBlank()) {
+                    if (isSearching && searchResults.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "正在搜尋所有文件…",
+                                    color = palette.inkSecondary,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    } else if (searchResults.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "找不到包含「${searchQuery.trim()}」的文件或正文",
+                                    color = palette.inkSecondary,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    } else {
+                        val totalHits = searchResults.sumOf { it.totalMatchCount }
+                        item {
+                            Text(
+                                text = if (totalHits > 0) {
+                                    "找到 ${searchResults.size} 份文件 · 共 $totalHits 處相符"
+                                } else {
+                                    "找到 ${searchResults.size} 份檔名相符的文件"
+                                },
+                                color = palette.inkSecondary,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                            )
+                        }
+                        items(searchResults, key = { "search:${it.relativePath}" }) { result ->
+                            SearchResultCard(
+                                result = result,
+                                query = searchQuery.trim(),
+                                isSelected = result.relativePath == activeFilePath,
+                                onOpenFile = {
+                                    val first = result.matches.firstOrNull()
+                                    onSelectSearchMatch(
+                                        result.relativePath,
+                                        first?.matchStartInFile,
+                                        first?.matchEndInFile
+                                    )
+                                },
+                                onOpenSnippet = { match ->
+                                    onSelectSearchMatch(
+                                        result.relativePath,
+                                        match.matchStartInFile,
+                                        match.matchEndInFile
+                                    )
+                                }
+                            )
+                        }
+                    }
+                } else if (flattened.isEmpty()) {
                     item {
                         Box(
                             modifier = Modifier
@@ -184,9 +327,10 @@ fun ChapterTreeDrawer(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "尚無章節，點擊右上角「+」開始創作",
+                                text = "書庫目前為空白，點擊右上角「+」建立章節或設定 WebDAV 同步",
                                 color = palette.inkSecondary,
-                                fontSize = 13.sp
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp
                             )
                         }
                     }
@@ -484,6 +628,162 @@ private fun TreeNodeRow(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SearchResultCard(
+    result: LibrarySearchResult,
+    query: String,
+    isSelected: Boolean,
+    onOpenFile: () -> Unit,
+    onOpenSnippet: (com.typehush.writer.data.model.LibrarySearchMatch) -> Unit
+) {
+    val palette = LocalTypeHushPalette.current
+    val displayTitle = result.fileName.removeSuffix(".md")
+    val highlightStyle = SpanStyle(
+        background = palette.selectionBackground,
+        color = palette.accent,
+        fontWeight = FontWeight.Bold
+    )
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (isSelected) palette.accentSoft else palette.canvasBackground,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .border(
+                width = if (isSelected) 1.dp else 0.7.dp,
+                color = if (isSelected) palette.accent else palette.divider,
+                shape = RoundedCornerShape(10.dp)
+            )
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // File title header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenFile)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Description,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = buildHighlightedText(displayTitle, query, highlightStyle),
+                        color = palette.inkPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (result.folderPath.isNotEmpty()) {
+                        Text(
+                            text = result.folderPath,
+                            color = palette.inkSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (result.totalMatchCount > 0) {
+                    Text(
+                        text = "${result.totalMatchCount} 處",
+                        color = palette.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.accentSoft)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            if (result.matches.isNotEmpty()) {
+                HorizontalDivider(color = palette.divider.copy(alpha = 0.6f), thickness = 0.5.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                ) {
+                    result.matches.forEach { match ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenSnippet(match) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Text(
+                                text = "L${match.lineNumber}",
+                                color = palette.inkSecondary,
+                                fontSize = 10.sp,
+                                modifier = Modifier.padding(top = 2.dp, end = 6.dp)
+                            )
+                            Text(
+                                text = buildAnnotatedString {
+                                    val preview = match.linePreview
+                                    val start = match.highlightStartInPreview.coerceIn(0, preview.length)
+                                    val end = match.highlightEndInPreview.coerceIn(start, preview.length)
+                                    append(preview.substring(0, start))
+                                    withStyle(highlightStyle) {
+                                        append(preview.substring(start, end))
+                                    }
+                                    append(preview.substring(end))
+                                },
+                                color = palette.inkSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    if (result.totalMatchCount > result.matches.size) {
+                        Text(
+                            text = "還有 ${result.totalMatchCount - result.matches.size} 處相符…",
+                            color = palette.inkSecondary.copy(alpha = 0.75f),
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun buildHighlightedText(
+    text: String,
+    query: String,
+    highlightStyle: SpanStyle
+) = buildAnnotatedString {
+    if (query.isBlank()) {
+        append(text)
+        return@buildAnnotatedString
+    }
+    var start = 0
+    while (start < text.length) {
+        val idx = text.indexOf(query, startIndex = start, ignoreCase = true)
+        if (idx < 0) {
+            append(text.substring(start))
+            break
+        }
+        append(text.substring(start, idx))
+        withStyle(highlightStyle) {
+            append(text.substring(idx, idx + query.length))
+        }
+        start = idx + query.length
     }
 }
 

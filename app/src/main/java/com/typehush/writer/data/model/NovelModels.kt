@@ -62,3 +62,21 @@ data class SyncSummary(
     val errors: List<String> = emptyList(),
     val completedAt: Long = System.currentTimeMillis()
 )
+
+data class LibrarySearchMatch(
+    val lineNumber: Int,
+    val linePreview: String,
+    val matchStartInFile: Int,
+    val matchEndInFile: Int,
+    val highlightStartInPreview: Int,
+    val highlightEndInPreview: Int
+)
+
+data class LibrarySearchResult(
+    val relativePath: String,
+    val fileName: String,
+    val folderPath: String,
+    val titleMatched: Boolean,
+    val totalMatchCount: Int,
+    val matches: List<LibrarySearchMatch>
+)
