@@ -180,4 +180,92 @@ class FocusModeAndHardwareKeyboardTest {
         assertEquals(11, end.start)
         assertEquals(11, end.end)
     }
+
+    @Test
+    fun `input language preset cycles cleanly and parses locale tags`() {
+        val tc = com.typehush.writer.domain.InputLanguagePreset.TRADITIONAL_CHINESE
+        val jp = com.typehush.writer.domain.InputLanguagePreset.JAPANESE
+        val en = com.typehush.writer.domain.InputLanguagePreset.ENGLISH
+        val auto = com.typehush.writer.domain.InputLanguagePreset.AUTO
+
+        assertEquals(jp, tc.nextCyclePreset())
+        assertEquals(en, jp.nextCyclePreset())
+        assertEquals(tc, en.nextCyclePreset())
+
+        // AUTO resolves smart starting point from system locale tag
+        assertEquals(jp, auto.nextCyclePreset(detectedSystemLocaleTag = "zh-Hant-HK"))
+        assertEquals(en, auto.nextCyclePreset(detectedSystemLocaleTag = "ja-JP"))
+        assertEquals(tc, auto.nextCyclePreset(detectedSystemLocaleTag = "en_US"))
+        assertEquals(jp, auto.nextCyclePreset(detectedSystemLocaleTag = null))
+
+        assertEquals(tc, com.typehush.writer.domain.InputLanguagePreset.fromLocaleTag("zh_TW"))
+        assertEquals(jp, com.typehush.writer.domain.InputLanguagePreset.fromLocaleTag("ja-JP"))
+        assertEquals(en, com.typehush.writer.domain.InputLanguagePreset.fromLocaleTag("en-GB"))
+        assertNull(com.typehush.writer.domain.InputLanguagePreset.fromLocaleTag("fr-FR"))
+    }
+
+    @Test
+    fun `language shortcuts switch languages without stealing Shift+Space or bare Gboard candidate keys`() {
+        val tc = com.typehush.writer.domain.InputLanguagePreset.TRADITIONAL_CHINESE
+        val jp = com.typehush.writer.domain.InputLanguagePreset.JAPANESE
+        val en = com.typehush.writer.domain.InputLanguagePreset.ENGLISH
+
+        // Cycle shortcuts
+        assertEquals(
+            EditorHardwareShortcut.CycleInputLanguage,
+            HardwareKeyboardKeyMapper.mapLanguageShortcut(KeyEvent.KEYCODE_SPACE, isCtrlPressed = true, isShiftPressed = false, isAltPressed = false)
+        )
+        assertEquals(
+            EditorHardwareShortcut.CycleInputLanguage,
+            HardwareKeyboardKeyMapper.mapLanguageShortcut(KeyEvent.KEYCODE_SPACE, isCtrlPressed = false, isShiftPressed = false, isAltPressed = true)
+        )
+        assertEquals(
+            EditorHardwareShortcut.CycleInputLanguage,
+            HardwareKeyboardKeyMapper.mapLanguageShortcut(KeyEvent.KEYCODE_L, isCtrlPressed = true, isShiftPressed = true, isAltPressed = false)
+        )
+        assertEquals(
+            EditorHardwareShortcut.CycleInputLanguage,
+            HardwareKeyboardKeyMapper.mapLanguageShortcut(KeyEvent.KEYCODE_F2, isCtrlPressed = false, isShiftPressed = false, isAltPressed = false)
+        )
+        assertEquals(
+            EditorHardwareShortcut.CycleInputLanguage,
+            HardwareKeyboardKeyMapper.mapLanguageShortcut(KeyEvent.KEYCODE_LANGUAGE_SWITCH, isCtrlPressed = false, isShiftPressed = false, isAltPressed = false)
+        )
+
+        // Direct language shortcuts Alt+1 / Alt+2 / Alt+3
+        assertEquals(
+            EditorHardwareShortcut.SelectInputLanguage(tc),
+            HardwareKeyboardKeyMapper.mapLanguageShortcut(KeyEvent.KEYCODE_1, isCtrlPressed = false, isShiftPressed = false, isAltPressed = true)
+        )
+        assertEquals(
+            EditorHardwareShortcut.SelectInputLanguage(jp),
+            HardwareKeyboardKeyMapper.mapLanguageShortcut(KeyEvent.KEYCODE_NUMPAD_2, isCtrlPressed = false, isShiftPressed = false, isAltPressed = true)
+        )
+        assertEquals(
+            EditorHardwareShortcut.SelectInputLanguage(en),
+            HardwareKeyboardKeyMapper.mapLanguageShortcut(KeyEvent.KEYCODE_3, isCtrlPressed = false, isShiftPressed = false, isAltPressed = true)
+        )
+
+        // System IME picker
+        assertEquals(
+            EditorHardwareShortcut.OpenSystemImePicker,
+            HardwareKeyboardKeyMapper.mapLanguageShortcut(KeyEvent.KEYCODE_SPACE, isCtrlPressed = true, isShiftPressed = false, isAltPressed = true)
+        )
+
+        // CRITICAL: Shift+Space must NEVER be consumed (reserved for Gboard native language switch)
+        assertNull(
+            HardwareKeyboardKeyMapper.mapLanguageShortcut(KeyEvent.KEYCODE_SPACE, isCtrlPressed = false, isShiftPressed = true, isAltPressed = false)
+        )
+        assertNull(
+            HardwareKeyboardKeyMapper.mapEditorShortcut(KeyEvent.KEYCODE_SPACE, isCtrlPressed = false, isShiftPressed = true, isAltPressed = false)
+        )
+
+        // CRITICAL: Bare digits 1-9 and arrows must NEVER be consumed by language shortcuts
+        assertNull(
+            HardwareKeyboardKeyMapper.mapLanguageShortcut(KeyEvent.KEYCODE_1, isCtrlPressed = false, isShiftPressed = false, isAltPressed = false)
+        )
+        assertNull(
+            HardwareKeyboardKeyMapper.mapLanguageShortcut(KeyEvent.KEYCODE_DPAD_RIGHT, isCtrlPressed = false, isShiftPressed = false, isAltPressed = false)
+        )
+    }
 }

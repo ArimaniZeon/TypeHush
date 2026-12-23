@@ -84,6 +84,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -94,6 +96,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.text.TextLayoutResult
@@ -101,11 +104,15 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.intl.Locale as ComposeLocale
+import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.typehush.writer.data.input.ImeLanguageHelper
+import com.typehush.writer.data.input.SystemImeStatus
 import com.typehush.writer.data.model.EditorSettings
 import com.typehush.writer.domain.CandidatePaginationState
 import com.typehush.writer.domain.CjkCandidateKeyAction
@@ -113,9 +120,11 @@ import com.typehush.writer.domain.EditorHardwareShortcut
 import com.typehush.writer.domain.FocusModeCalculator
 import com.typehush.writer.domain.HardwareKeyboardCursorHelper
 import com.typehush.writer.domain.HardwareKeyboardKeyMapper
+import com.typehush.writer.domain.InputLanguagePreset
 import com.typehush.writer.domain.NovelTextStats
 import com.typehush.writer.ui.theme.LocalTypeHushPalette
 import com.typehush.writer.ui.theme.toComposeFontFamily
+import kotlinx.coroutines.delay
 
 enum class TopSyncIndicator {
     DISABLED,
@@ -135,6 +144,7 @@ fun EditorScreen(
     isFullscreen: Boolean,
     isPreviewMode: Boolean,
     isHardwareKeyboardConnected: Boolean,
+    systemImeStatus: SystemImeStatus,
     canUndo: Boolean,
     canRedo: Boolean,
     syncIndicator: TopSyncIndicator,
@@ -151,10 +161,14 @@ fun EditorScreen(
     onTriggerSync: () -> Unit,
     onOpenSettings: () -> Unit,
     onRequestHideSoftKeyboard: () -> Unit,
+    onOpenSystemImePicker: () -> Unit,
+    onOpenPhysicalKeyboardSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTypeHushPalette.current
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    val editorFocusRequester = remember { FocusRequester() }
     val realKeyboardController = LocalSoftwareKeyboardController.current
     val scrollState = rememberScrollState()
     val fontFamily = editorSettings.fontFamily.toComposeFontFamily()
@@ -168,6 +182,10 @@ fun EditorScreen(
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     var candidateState by remember { mutableStateOf(CandidatePaginationState()) }
     var forceShowToolbarWithHwKeyboard by remember { mutableStateOf(false) }
+    var activeInputLanguage by remember { mutableStateOf(InputLanguagePreset.AUTO) }
+    var languageSwitchGeneration by remember { mutableIntStateOf(0) }
+    var languageFeedbackMessage by remember { mutableStateOf<String?>(null) }
+    var sawFullVirtualKeyboardWithHardware by remember { mutableStateOf(false) }
 
     val isFocusModeActive = hasActiveFile && !isPreviewMode && editorSettings.focusModeEnabled
     val isComposingCjk = textFieldValue.composition != null
@@ -176,11 +194,43 @@ fun EditorScreen(
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val imeHeightDp = with(density) { imeBottomPx.toDp() }
     val isFullVirtualKeyboardVisible = imeHeightDp > 140.dp
-    val isAnyImeVisible = imeBottomPx > 0
+
+    val editorHintLocales = remember(activeInputLanguage) {
+        if (activeInputLanguage.bcp47Tags.isEmpty()) {
+            LocaleList.Empty
+        } else {
+            LocaleList(activeInputLanguage.bcp47Tags.map { ComposeLocale(it) })
+        }
+    }
+
+    fun switchInputLanguage(target: InputLanguagePreset) {
+        activeInputLanguage = target
+        languageSwitchGeneration += 1
+        languageFeedbackMessage = "已切換：${target.displayName}"
+    }
+
+    // Briefly clear feedback label after a language switch
+    LaunchedEffect(languageFeedbackMessage) {
+        if (languageFeedbackMessage != null) {
+            delay(2200)
+            languageFeedbackMessage = null
+        }
+    }
+
+    // Re-establish InputConnection with the newly selected EditorInfo.hintLocales so Gboard
+    // switches immediately between 繁中 / 日文 / English without opening the virtual keyboard.
+    LaunchedEffect(languageSwitchGeneration) {
+        if (languageSwitchGeneration > 0 && hasActiveFile && !isPreviewMode) {
+            delay(16)
+            focusManager.clearFocus(force = true)
+            delay(36)
+            runCatching { editorFocusRequester.requestFocus() }
+        }
+    }
 
     // Override LocalSoftwareKeyboardController for BasicTextField so tapping text to place
     // the cursor NEVER requests Android to pop up the virtual keyboard while a Bluetooth
-    // keyboard is active (keeping InputConnection alive for hardware typing and CJK IMEs).
+    // keyboard is active (keeping InputConnection alive for hardware typing and Gboard CJK).
     val editorKeyboardController = remember(
         shouldSuppressVirtualKeyboard,
         realKeyboardController,
@@ -203,20 +253,15 @@ fun EditorScreen(
         }
     }
 
-    // Automatically hide any full virtual keyboard (> 140dp) or idle IME whenever a Bluetooth
-    // keyboard is connected, while preserving compact IME candidate strips (<= 140dp) during CJK composition.
-    LaunchedEffect(
-        shouldSuppressVirtualKeyboard,
-        isFullVirtualKeyboardVisible,
-        isAnyImeVisible,
-        isComposingCjk,
-        textFieldValue.selection
-    ) {
-        if (shouldSuppressVirtualKeyboard &&
-            (isFullVirtualKeyboardVisible || (isAnyImeVisible && !isComposingCjk))
-        ) {
+    // Automatically hide ONLY full-height virtual keyboards (> 140dp) while a Bluetooth keyboard
+    // is active, preserving Gboard's compact physical-keyboard candidate/suggestion strips (<= 140dp).
+    LaunchedEffect(shouldSuppressVirtualKeyboard, isFullVirtualKeyboardVisible) {
+        if (shouldSuppressVirtualKeyboard && isFullVirtualKeyboardVisible) {
+            sawFullVirtualKeyboardWithHardware = true
             realKeyboardController?.hide()
             onRequestHideSoftKeyboard()
+        } else if (!systemImeStatus.showVirtualKeyboardWithHardKeyboard && !isFullVirtualKeyboardVisible) {
+            sawFullVirtualKeyboardWithHardware = false
         }
     }
 
@@ -627,10 +672,13 @@ fun EditorScreen(
                                 onValueChange = onValueChange,
                                 onTextLayout = { textLayoutResult = it },
                                 keyboardOptions = KeyboardOptions(
-                                    autoCorrectEnabled = false
+                                    autoCorrectEnabled = false,
+                                    showKeyboardOnFocus = !shouldSuppressVirtualKeyboard,
+                                    hintLocales = editorHintLocales
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .focusRequester(editorFocusRequester)
                                     .onPreviewKeyEvent { keyEvent ->
                                         if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                         val keyCode = keyEvent.nativeKeyEvent.keyCode
@@ -673,13 +721,39 @@ fun EditorScreen(
                                             }
                                         }
 
-                                        // 2. While system CJK IME is actively composing, pass navigation/selection keys
-                                        // straight through without stealing or swallowing them.
+                                        // 2. Quick input language switching (works even while composing;
+                                        // intentionally never consumes Shift+Space so Gboard native switch keeps working)
+                                        when (val langShortcut = HardwareKeyboardKeyMapper.mapLanguageShortcut(
+                                            keyCode = keyCode,
+                                            isCtrlPressed = keyEvent.isCtrlPressed,
+                                            isShiftPressed = keyEvent.isShiftPressed,
+                                            isAltPressed = keyEvent.isAltPressed
+                                        )) {
+                                            EditorHardwareShortcut.CycleInputLanguage -> {
+                                                val next = activeInputLanguage.nextCyclePreset(
+                                                    detectedSystemLocaleTag = systemImeStatus.currentLocaleTag
+                                                )
+                                                switchInputLanguage(next)
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            is EditorHardwareShortcut.SelectInputLanguage -> {
+                                                switchInputLanguage(langShortcut.preset)
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            EditorHardwareShortcut.OpenSystemImePicker -> {
+                                                onOpenSystemImePicker()
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            else -> Unit
+                                        }
+
+                                        // 3. While system CJK IME (e.g. Gboard) is actively composing, pass all
+                                        // candidate selection & navigation keys (1-9, Space, arrows, Enter) untouched.
                                         if (isComposingCjk) {
                                             return@onPreviewKeyEvent false
                                         }
 
-                                        // 3. Normal editing: explicitly guarantee Left/Right/Home/End cursor navigation
+                                        // 4. Normal editing: explicitly guarantee Left/Right/Home/End cursor navigation
                                         // (so horizontal arrow keys NEVER get swallowed or stolen by focus traversal)
                                         if (!keyEvent.isCtrlPressed && !keyEvent.isAltPressed && !keyEvent.isMetaPressed) {
                                             val extend = keyEvent.isShiftPressed
@@ -720,7 +794,7 @@ fun EditorScreen(
                                             }
                                         }
 
-                                        // 4. Hardware keyboard writing shortcuts
+                                        // 5. Hardware keyboard writing shortcuts
                                         when (HardwareKeyboardKeyMapper.mapEditorShortcut(
                                             keyCode = keyCode,
                                             isCtrlPressed = keyEvent.isCtrlPressed,
@@ -755,6 +829,9 @@ fun EditorScreen(
                                                 }
                                                 return@onPreviewKeyEvent true
                                             }
+                                            EditorHardwareShortcut.CycleInputLanguage,
+                                            is EditorHardwareShortcut.SelectInputLanguage,
+                                            EditorHardwareShortcut.OpenSystemImePicker,
                                             null -> Unit
                                         }
                                         false
@@ -871,61 +948,126 @@ fun EditorScreen(
                 modifier = Modifier.then(if (isFullscreen) Modifier else Modifier.navigationBarsPadding())
             )
         } else if (hasActiveFile && !isPreviewMode && shouldSuppressVirtualKeyboard && !forceShowToolbarWithHwKeyboard) {
-            // Compact Bluetooth keyboard status bar when virtual keyboard & touch toolbar are hidden
-            Row(
+            // Compact Bluetooth keyboard status bar with instant 繁中 / 日文 / EN switching
+            val displayedPreset = if (activeInputLanguage != InputLanguagePreset.AUTO) {
+                activeInputLanguage
+            } else {
+                ImeLanguageHelper.detectCurrentPreset(systemImeStatus)
+            }
+            val showSystemImeWarning = systemImeStatus.showVirtualKeyboardWithHardKeyboard ||
+                sawFullVirtualKeyboardWithHardware
+
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.toolbarBackground)
                     .then(if (isFullscreen) Modifier else Modifier.navigationBarsPadding())
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                HorizontalDivider(color = palette.divider, thickness = 0.6.dp)
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Keyboard,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = if (isComposingCjk && editorSettings.hardwareKeyboardCjkCandidateNav) {
-                            "選字中：1–9 選字 · 空白／→ 下頁 · ← 上頁"
-                        } else {
-                            "藍牙鍵盤模式 · Ctrl+/ 符號選字 · Ctrl+Shift+F 專注"
-                        },
-                        color = palette.inkSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "符號選字",
-                        color = palette.accent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
+                    Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable {
-                                candidateState = CandidatePaginationState(CandidatePaginationState.NOVEL_CJK_SYMBOLS)
-                            }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                    Text(
-                        text = "快捷欄",
-                        color = palette.inkSecondary,
-                        fontSize = 11.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { forceShowToolbarWithHwKeyboard = true }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Keyboard,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        // Quick language pills (switches Gboard via EditorInfo.hintLocales without virtual keyboard)
+                        InputLanguagePreset.QUICK_SWITCH_ORDER.forEach { preset ->
+                            val isSelected = displayedPreset == preset
+                            Text(
+                                text = preset.shortLabel,
+                                color = if (isSelected) palette.accent else palette.inkSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (isSelected) palette.accentSoft else Color.Transparent)
+                                    .border(
+                                        width = 0.6.dp,
+                                        color = if (isSelected) palette.accent.copy(alpha = 0.55f) else palette.divider,
+                                        shape = RoundedCornerShape(6.dp)
+                                    )
+                                    .clickable { switchInputLanguage(preset) }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Text(
+                            text = when {
+                                languageFeedbackMessage != null -> languageFeedbackMessage!!
+                                isComposingCjk && editorSettings.hardwareKeyboardCjkCandidateNav ->
+                                    "選字中：1–9・空白／←→"
+                                else ->
+                                    "Alt+Space / F2 切換語言"
+                            },
+                            color = palette.inkSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 2.dp)
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (showSystemImeWarning) {
+                            Text(
+                                text = "關螢幕鍵盤",
+                                color = palette.accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(palette.accentSoft)
+                                    .clickable(onClick = onOpenPhysicalKeyboardSettings)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Text(
+                            text = "輸入法",
+                            color = palette.inkSecondary,
+                            fontSize = 11.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onOpenSystemImePicker)
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                        Text(
+                            text = "符號",
+                            color = palette.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    candidateState = CandidatePaginationState(CandidatePaginationState.NOVEL_CJK_SYMBOLS)
+                                }
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                        Text(
+                            text = "快捷欄",
+                            color = palette.inkSecondary,
+                            fontSize = 11.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { forceShowToolbarWithHwKeyboard = true }
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
         } else if (hasActiveFile && !isPreviewMode) {

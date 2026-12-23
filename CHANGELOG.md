@@ -7,6 +7,20 @@
 
 ---
 
+## [v0.5.0] - 2026-12-23
+
+### 新增功能與體驗優化
+- **Gboard 外接藍牙鍵盤免地球鍵快速切換輸入語言（繁中／日文／英文）**：
+  - 透過 Android 官方 `EditorInfo.hintLocales` 搭配無彈窗焦點重連機制，可在**不喚起虛擬鍵盤**的前提下，直接通知 Gboard 即時切換 **繁中（`zh-Hant-HK`/`zh-Hant-TW`）**、**日本語（`ja-JP`）** 與 **English（`en-US`）**。
+  - 新增多組實體鍵盤切換快捷鍵：`Alt+Space`、`Ctrl+Space`、`Ctrl+Shift+L`、`F2` 或實體地球鍵（循環切換繁中→日文→英文）；`Alt+1`／`Alt+2`／`Alt+3` 一鍵直切繁中／日文／英文；`Ctrl+Alt+Space` 開啟系統輸入法選單（可用方向鍵與 Enter 選擇）。
+  - 完整保留 `Shift+Space` 不攔截，確保 Gboard 原生實體鍵盤快速切換雙語功能正常運作；藍牙狀態列新增可點擊的 `繁中`／`日文`／`EN` 與 `輸入法` 精簡按鈕。
+- **Gboard 實體鍵盤模式強化與虛擬鍵盤深度抑制**：
+  - 為 `BasicTextField` 啟用 `KeyboardOptions(showKeyboardOnFocus = false)`，結合 `LocalSoftwareKeyboardController` 覆寫與視窗 `SOFT_INPUT_STATE_ALWAYS_HIDDEN`，確保點擊編輯區或切換語言時絕不彈出完整虛擬鍵盤。
+  - 僅抑制高度超過 `140dp` 的完整虛擬鍵盤，完整保留 Gboard 實體鍵盤模式下的精簡候選字列與聯想列，並於組字期間無干擾放行數字鍵 `1–9`、空白鍵與方向鍵給 Gboard。
+  - 新增 `ImeLanguageHelper` 即時偵測 Android 系統「實體鍵盤顯示螢幕鍵盤（`show_ime_with_hard_keyboard`）」狀態；若偵測到系統仍強制開啟螢幕鍵盤（會使 Gboard 停留觸控模式並導致數字鍵直接輸出數字），於藍牙狀態列與「設定 → 外觀」提供一鍵直達系統實體鍵盤設定頁關閉。
+
+---
+
 ## [v0.4.1] - 2026-12-23
 
 ### 問題修復

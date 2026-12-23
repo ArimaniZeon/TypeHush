@@ -10,6 +10,53 @@ sealed interface CjkCandidateKeyAction {
     data object Cancel : CjkCandidateKeyAction
 }
 
+/**
+ * Preferred input language presets passed to Gboard / Android IME via EditorInfo.hintLocales
+ * so users can switch between Traditional Chinese, Japanese, and English directly from a
+ * Bluetooth keyboard or compact bar without opening the virtual keyboard or tapping the globe key.
+ */
+enum class InputLanguagePreset(
+    val shortLabel: String,
+    val displayName: String,
+    val bcp47Tags: List<String>
+) {
+    AUTO("自動", "跟隨 Gboard", emptyList()),
+    TRADITIONAL_CHINESE("繁中", "中文（繁體）", listOf("zh-Hant-HK", "zh-Hant-TW", "zh-HK", "zh-TW", "zh-Hant")),
+    JAPANESE("日文", "日本語", listOf("ja-JP", "ja")),
+    ENGLISH("EN", "English", listOf("en-US", "en-GB", "en"));
+
+    fun nextCyclePreset(detectedSystemLocaleTag: String? = null): InputLanguagePreset {
+        val base = if (this == AUTO) {
+            fromLocaleTag(detectedSystemLocaleTag) ?: TRADITIONAL_CHINESE
+        } else {
+            this
+        }
+        return when (base) {
+            AUTO, TRADITIONAL_CHINESE -> JAPANESE
+            JAPANESE -> ENGLISH
+            ENGLISH -> TRADITIONAL_CHINESE
+        }
+    }
+
+    companion object {
+        val QUICK_SWITCH_ORDER: List<InputLanguagePreset> = listOf(
+            TRADITIONAL_CHINESE,
+            JAPANESE,
+            ENGLISH
+        )
+
+        fun fromLocaleTag(tag: String?): InputLanguagePreset? {
+            val normalized = tag?.trim()?.lowercase()?.replace('_', '-') ?: return null
+            return when {
+                normalized.startsWith("ja") -> JAPANESE
+                normalized.startsWith("en") -> ENGLISH
+                normalized.startsWith("zh") -> TRADITIONAL_CHINESE
+                else -> null
+            }
+        }
+    }
+}
+
 sealed interface EditorHardwareShortcut {
     data object Undo : EditorHardwareShortcut
     data object Redo : EditorHardwareShortcut
@@ -17,6 +64,9 @@ sealed interface EditorHardwareShortcut {
     data object ToggleFullscreen : EditorHardwareShortcut
     data object TriggerSync : EditorHardwareShortcut
     data object ToggleCandidatePicker : EditorHardwareShortcut
+    data object CycleInputLanguage : EditorHardwareShortcut
+    data class SelectInputLanguage(val preset: InputLanguagePreset) : EditorHardwareShortcut
+    data object OpenSystemImePicker : EditorHardwareShortcut
 }
 
 /**
@@ -117,6 +167,42 @@ object HardwareKeyboardKeyMapper {
     }
 
     /**
+     * Maps hardware keyboard language-switching shortcuts (safe to check even while composing).
+     * Intentionally NEVER consumes Shift+Space so Gboard's own native Shift+Space language switch
+     * continues to work unobstructed.
+     */
+    fun mapLanguageShortcut(
+        keyCode: Int,
+        isCtrlPressed: Boolean,
+        isShiftPressed: Boolean,
+        isAltPressed: Boolean
+    ): EditorHardwareShortcut? {
+        return when {
+            // Ctrl+Alt+Space opens Android's native IME picker dialog
+            isCtrlPressed && isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_SPACE ->
+                EditorHardwareShortcut.OpenSystemImePicker
+            // Ctrl+Space (if unconsumed by OS/Gboard), Alt+Space, Ctrl+Shift+L, F2, or dedicated Globe key
+            (isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_SPACE) ||
+                (isAltPressed && !isCtrlPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_SPACE) ||
+                (isCtrlPressed && isShiftPressed && !isAltPressed && keyCode == KeyEvent.KEYCODE_L) ||
+                (!isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_F2) ||
+                (!isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_LANGUAGE_SWITCH) ->
+                EditorHardwareShortcut.CycleInputLanguage
+            // Direct language switching: Alt+1 (繁中), Alt+2 (日文), Alt+3 (English)
+            isAltPressed && !isCtrlPressed && !isShiftPressed &&
+                (keyCode == KeyEvent.KEYCODE_1 || keyCode == KeyEvent.KEYCODE_NUMPAD_1) ->
+                EditorHardwareShortcut.SelectInputLanguage(InputLanguagePreset.TRADITIONAL_CHINESE)
+            isAltPressed && !isCtrlPressed && !isShiftPressed &&
+                (keyCode == KeyEvent.KEYCODE_2 || keyCode == KeyEvent.KEYCODE_NUMPAD_2) ->
+                EditorHardwareShortcut.SelectInputLanguage(InputLanguagePreset.JAPANESE)
+            isAltPressed && !isCtrlPressed && !isShiftPressed &&
+                (keyCode == KeyEvent.KEYCODE_3 || keyCode == KeyEvent.KEYCODE_NUMPAD_3) ->
+                EditorHardwareShortcut.SelectInputLanguage(InputLanguagePreset.ENGLISH)
+            else -> null
+        }
+    }
+
+    /**
      * Maps hardware keyboard editor shortcuts when not actively composing CJK candidates.
      */
     fun mapEditorShortcut(
@@ -125,6 +211,7 @@ object HardwareKeyboardKeyMapper {
         isShiftPressed: Boolean,
         isAltPressed: Boolean
     ): EditorHardwareShortcut? {
+        mapLanguageShortcut(keyCode, isCtrlPressed, isShiftPressed, isAltPressed)?.let { return it }
         return when {
             isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_Z ->
                 EditorHardwareShortcut.Undo

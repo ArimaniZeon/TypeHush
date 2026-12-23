@@ -3,8 +3,12 @@ package com.typehush.writer
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
@@ -27,6 +31,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.typehush.writer.data.input.HardwareKeyboardMonitor
 import com.typehush.writer.data.input.HardwareKeyboardStatus
+import com.typehush.writer.data.input.ImeLanguageHelper
+import com.typehush.writer.data.input.SystemImeStatus
 import com.typehush.writer.ui.MainUiState
 import com.typehush.writer.ui.MainViewModel
 import com.typehush.writer.ui.ai.AiAssistantSheet
@@ -38,12 +44,15 @@ import com.typehush.writer.ui.editor.EditorScreen
 import com.typehush.writer.ui.settings.SettingsScreen
 import com.typehush.writer.ui.theme.TypeHushTheme
 import com.typehush.writer.ui.theme.toPalette
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
     private lateinit var hardwareKeyboardMonitor: HardwareKeyboardMonitor
+    private val systemImeStatus = MutableStateFlow(SystemImeStatus())
+    private var imeSettingsObserver: ContentObserver? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,10 +62,13 @@ class MainActivity : ComponentActivity() {
         hardwareKeyboardMonitor = HardwareKeyboardMonitor(applicationContext).also {
             it.start()
         }
+        refreshSystemImeStatus()
+        registerImeSettingsObserver()
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             val hwStatus by hardwareKeyboardMonitor.status.collectAsStateWithLifecycle()
+            val imeStatus by systemImeStatus.collectAsStateWithLifecycle()
             val effectiveHwConnected = hwStatus.isConnected || state.settings.editor.forceHardwareKeyboardMode
             val palette = state.settings.editor.theme.toPalette()
 
@@ -78,14 +90,9 @@ class MainActivity : ComponentActivity() {
             val suppressSoftIme = effectiveHwConnected &&
                 state.settings.editor.hideVirtualKeyboardWithHardwareKeyboard
             LaunchedEffect(suppressSoftIme) {
+                applyWindowSoftInputMode(suppressSoftIme)
                 if (suppressSoftIme) {
-                    window.setSoftInputMode(
-                        WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
-                            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                    )
                     hideSoftKeyboardSafely()
-                } else {
-                    window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
                 }
             }
 
@@ -94,8 +101,15 @@ class MainActivity : ComponentActivity() {
                     state = state,
                     viewModel = viewModel,
                     hardwareKeyboardStatus = hwStatus,
+                    systemImeStatus = imeStatus,
                     effectiveHardwareKeyboardConnected = effectiveHwConnected,
-                    onRequestHideSoftKeyboard = ::hideSoftKeyboardSafely
+                    onRequestHideSoftKeyboard = ::hideSoftKeyboardSafely,
+                    onOpenSystemImePicker = {
+                        ImeLanguageHelper.showInputMethodPicker(this@MainActivity)
+                    },
+                    onOpenPhysicalKeyboardSettings = {
+                        ImeLanguageHelper.openPhysicalKeyboardSettings(this@MainActivity)
+                    }
                 )
             }
         }
@@ -111,17 +125,67 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hardwareKeyboardMonitor.refresh()
+        refreshSystemImeStatus()
         viewModel.refreshInstallPermissionState()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            refreshSystemImeStatus()
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         hardwareKeyboardMonitor.onConfigurationChanged(newConfig)
+        refreshSystemImeStatus()
     }
 
     override fun onDestroy() {
+        imeSettingsObserver?.let {
+            runCatching { contentResolver.unregisterContentObserver(it) }
+        }
+        imeSettingsObserver = null
         hardwareKeyboardMonitor.stop()
         super.onDestroy()
+    }
+
+    private fun registerImeSettingsObserver() {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                refreshSystemImeStatus()
+            }
+        }
+        imeSettingsObserver = observer
+        runCatching {
+            contentResolver.registerContentObserver(
+                Settings.Secure.getUriFor("show_ime_with_hard_keyboard"),
+                false,
+                observer
+            )
+            contentResolver.registerContentObserver(
+                Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD),
+                false,
+                observer
+            )
+        }
+    }
+
+    private fun refreshSystemImeStatus() {
+        systemImeStatus.value = ImeLanguageHelper.readSystemImeStatus(applicationContext)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyWindowSoftInputMode(suppressSoftIme: Boolean) {
+        if (suppressSoftIme) {
+            window.setSoftInputMode(
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            )
+        } else {
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
     }
 
     private fun hideSoftKeyboardSafely() {
@@ -137,8 +201,11 @@ private fun TypeHushApp(
     state: MainUiState,
     viewModel: MainViewModel,
     hardwareKeyboardStatus: HardwareKeyboardStatus,
+    systemImeStatus: SystemImeStatus,
     effectiveHardwareKeyboardConnected: Boolean,
-    onRequestHideSoftKeyboard: () -> Unit
+    onRequestHideSoftKeyboard: () -> Unit,
+    onOpenSystemImePicker: () -> Unit,
+    onOpenPhysicalKeyboardSettings: () -> Unit
 ) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -160,6 +227,7 @@ private fun TypeHushApp(
             initialTab = state.settingsInitialTab,
             isHardwareKeyboardConnected = hardwareKeyboardStatus.isConnected,
             detectedHardwareKeyboardName = hardwareKeyboardStatus.detectedDeviceName,
+            systemImeStatus = systemImeStatus,
             isTestingWebDav = state.isTestingWebDav,
             webDavTestResult = state.webDavTestResult,
             isTestingAi = state.isTestingAi,
@@ -167,6 +235,8 @@ private fun TypeHushApp(
             otaUpdateState = state.otaUpdateState,
             onBack = viewModel::closeSettings,
             onUpdateEditor = viewModel::updateEditorSettings,
+            onOpenSystemImePicker = onOpenSystemImePicker,
+            onOpenPhysicalKeyboardSettings = onOpenPhysicalKeyboardSettings,
             onUpdateWebDav = viewModel::updateWebDavConfig,
             onTestWebDav = viewModel::testWebDavConnection,
             onBrowseWebDavFolders = viewModel::openWebDavFolderBrowser,
@@ -238,6 +308,7 @@ private fun TypeHushApp(
                 isFullscreen = state.isFullscreen,
                 isPreviewMode = state.isPreviewMode,
                 isHardwareKeyboardConnected = effectiveHardwareKeyboardConnected,
+                systemImeStatus = systemImeStatus,
                 canUndo = state.canUndo,
                 canRedo = state.canRedo,
                 syncIndicator = state.topSyncIndicator,
@@ -253,7 +324,9 @@ private fun TypeHushApp(
                 onOpenAiAssistant = viewModel::openAiSheet,
                 onTriggerSync = { viewModel.syncAllWebDav(silent = false) },
                 onOpenSettings = { viewModel.openSettings(0) },
-                onRequestHideSoftKeyboard = onRequestHideSoftKeyboard
+                onRequestHideSoftKeyboard = onRequestHideSoftKeyboard,
+                onOpenSystemImePicker = onOpenSystemImePicker,
+                onOpenPhysicalKeyboardSettings = onOpenPhysicalKeyboardSettings
             )
         }
 

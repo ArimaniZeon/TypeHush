@@ -64,6 +64,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.typehush.writer.data.input.SystemImeStatus
 import com.typehush.writer.data.model.AiProfile
 import com.typehush.writer.data.model.AiProviderType
 import com.typehush.writer.data.model.AppSettings
@@ -89,6 +90,7 @@ fun SettingsScreen(
     initialTab: Int = 0,
     isHardwareKeyboardConnected: Boolean = false,
     detectedHardwareKeyboardName: String? = null,
+    systemImeStatus: SystemImeStatus = SystemImeStatus(),
     isTestingWebDav: Boolean,
     webDavTestResult: String?,
     isTestingAi: Boolean,
@@ -96,6 +98,8 @@ fun SettingsScreen(
     otaUpdateState: OtaUpdateState,
     onBack: () -> Unit,
     onUpdateEditor: (EditorSettings) -> Unit,
+    onOpenSystemImePicker: () -> Unit = {},
+    onOpenPhysicalKeyboardSettings: () -> Unit = {},
     onUpdateWebDav: (WebDavConfig) -> Unit,
     onTestWebDav: (WebDavConfig) -> Unit,
     onBrowseWebDavFolders: (WebDavConfig) -> Unit,
@@ -173,7 +177,10 @@ fun SettingsScreen(
                 editor = settings.editor,
                 isHardwareKeyboardConnected = isHardwareKeyboardConnected,
                 detectedHardwareKeyboardName = detectedHardwareKeyboardName,
-                onUpdate = onUpdateEditor
+                systemImeStatus = systemImeStatus,
+                onUpdate = onUpdateEditor,
+                onOpenSystemImePicker = onOpenSystemImePicker,
+                onOpenPhysicalKeyboardSettings = onOpenPhysicalKeyboardSettings
             )
 
             1 -> WebDavSettingsTab(
@@ -217,7 +224,10 @@ private fun AppearanceSettingsTab(
     editor: EditorSettings,
     isHardwareKeyboardConnected: Boolean,
     detectedHardwareKeyboardName: String?,
-    onUpdate: (EditorSettings) -> Unit
+    systemImeStatus: SystemImeStatus,
+    onUpdate: (EditorSettings) -> Unit,
+    onOpenSystemImePicker: () -> Unit,
+    onOpenPhysicalKeyboardSettings: () -> Unit
 ) {
     val palette = LocalTypeHushPalette.current
     Column(
@@ -333,7 +343,7 @@ private fun AppearanceSettingsTab(
 
         HorizontalDivider(color = palette.divider)
 
-        SectionLabel("藍牙／外接實體鍵盤")
+        SectionLabel("藍牙／外接實體鍵盤與 Gboard 支援")
 
         Surface(
             shape = RoundedCornerShape(10.dp),
@@ -346,12 +356,12 @@ private fun AppearanceSettingsTab(
                 text = when {
                     isHardwareKeyboardConnected -> {
                         val name = detectedHardwareKeyboardName?.let { "：$it" }.orEmpty()
-                        "⌨ 已偵測到外接實體鍵盤$name（支援 Ctrl+Z 撤銷、Ctrl+Shift+F 專注模式、Ctrl+/ 符號選字）"
+                        "⌨ 已偵測到外接實體鍵盤$name（目前輸入法：${systemImeStatus.activeImeLabel}）\n快捷鍵：Alt+Space／Ctrl+Space／F2 循環切換語言 · Alt+1/2/3 直切繁中／日文／英文 · Shift+Space 保留給 Gboard 原生切換 · Ctrl+/ 符號選字 · Ctrl+Shift+F 專注模式"
                     }
                     editor.forceHardwareKeyboardMode ->
-                        "⌨ 已手動強制啟用實體鍵盤模式（一律隱藏虛擬鍵盤）"
+                        "⌨ 已手動強制啟用實體鍵盤模式（目前輸入法：${systemImeStatus.activeImeLabel}，一律隱藏虛擬鍵盤）"
                     else ->
-                        "目前未偵測到外接藍牙／實體鍵盤；連接後或按下任意實體鍵將自動啟用"
+                        "目前未偵測到外接藍牙／實體鍵盤（目前輸入法：${systemImeStatus.activeImeLabel}）；連接後或按下任意實體鍵將自動啟用"
                 },
                 color = palette.inkPrimary,
                 fontSize = 12.sp,
@@ -360,9 +370,61 @@ private fun AppearanceSettingsTab(
             )
         }
 
+        if (systemImeStatus.showVirtualKeyboardWithHardKeyboard) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = palette.accentSoft,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, palette.accent.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "⚠ 偵測到系統「實體鍵盤顯示螢幕鍵盤」目前為開啟狀態",
+                        color = palette.accent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "此 Android 系統開關會強制 Gboard 停留在觸控鍵盤模式，導致連接藍牙鍵盤時仍反覆彈出虛擬鍵盤，且按下數字鍵 1–9 會直接輸入數字而非選字。建議關閉該系統開關，讓 Gboard 進入實體鍵盤模式。",
+                        color = palette.inkPrimary,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp
+                    )
+                    Button(
+                        onClick = onOpenPhysicalKeyboardSettings,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("前往系統實體鍵盤設定關閉螢幕鍵盤")
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedButton(
+                onClick = onOpenPhysicalKeyboardSettings,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("系統實體鍵盤設定", fontSize = 12.sp, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = onOpenSystemImePicker,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("切換系統輸入法", fontSize = 12.sp, maxLines = 1)
+            }
+        }
+
         ToggleRow(
             title = "外接藍牙鍵盤時自動隱藏虛擬鍵盤",
-            subtitle = "點擊編輯區放置光標時不再彈出虛擬鍵盤，保留完整寫作視野",
+            subtitle = "點擊編輯區放置光標或切換語言時不彈出完整虛擬鍵盤，並保留 Gboard 實體鍵盤精簡候選列",
             checked = editor.hideVirtualKeyboardWithHardwareKeyboard,
             onCheckedChange = { onUpdate(editor.copy(hideVirtualKeyboardWithHardwareKeyboard = it)) }
         )
@@ -376,7 +438,7 @@ private fun AppearanceSettingsTab(
 
         ToggleRow(
             title = "實體鍵盤符號／選字快捷鍵",
-            subtitle = "符號候選列支援 1–9 選字、空白／右鍵下一頁、左鍵上一頁；平常書寫時左右鍵正常移動光標",
+            subtitle = "符號候選列支援 1–9 選字、空白／右鍵下一頁、左鍵上一頁；Gboard 組字時完整放行 1–9 與方向鍵，平常書寫時左右鍵正常移動光標",
             checked = editor.hardwareKeyboardCjkCandidateNav,
             onCheckedChange = { onUpdate(editor.copy(hardwareKeyboardCjkCandidateNav = it)) }
         )
