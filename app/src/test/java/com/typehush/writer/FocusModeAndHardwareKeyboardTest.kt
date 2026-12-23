@@ -1,0 +1,146 @@
+package com.typehush.writer
+
+import android.view.KeyEvent
+import com.typehush.writer.domain.CandidatePaginationState
+import com.typehush.writer.domain.CjkCandidateKeyAction
+import com.typehush.writer.domain.EditorHardwareShortcut
+import com.typehush.writer.domain.FocusModeCalculator
+import com.typehush.writer.domain.HardwareKeyboardKeyMapper
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FocusModeAndHardwareKeyboardTest {
+
+    @Test
+    fun `focus mode forces active line to exact viewport center and keeps surrounding 2 lines clear`() {
+        val lineHeight = 40f
+        val lineCount = 20
+        val lineTops = List(lineCount) { it * lineHeight }
+        val lineBottoms = List(lineCount) { (it + 1) * lineHeight }
+        val viewportHeight = 800f
+        val topSpacer = viewportHeight / 2f
+        val maxScroll = 2000
+
+        // Middle line (line 10): clear band must cover lines 9, 10, 11
+        val midMetrics = FocusModeCalculator.computeFocusBand(
+            lineTops = lineTops,
+            lineBottoms = lineBottoms,
+            activeLine = 10,
+            topSpacerPx = topSpacer,
+            viewportHeightPx = viewportHeight,
+            maxScrollPx = maxScroll
+        )
+        assertNotNull(midMetrics)
+        assertEquals(10, midMetrics!!.activeLineIndex)
+        assertEquals(9, midMetrics.clearStartLineIndex)
+        assertEquals(11, midMetrics.clearEndLineIndex)
+        assertEquals(360f, midMetrics.clearBandTopPx, 0.01f)
+        assertEquals(480f, midMetrics.clearBandBottomPx, 0.01f)
+
+        // Verify active line center sits dead-center in viewport at targetScrollY
+        val activeCenterInViewport =
+            (midMetrics.viewportActiveTop(topSpacer, midMetrics.targetScrollYPx.toFloat()) +
+                midMetrics.viewportActiveBottom(topSpacer, midMetrics.targetScrollYPx.toFloat())) / 2f
+        assertEquals(viewportHeight / 2f, activeCenterInViewport, 1.0f)
+
+        // First line (line 0) must still center cleanly and clamp clearStart to 0
+        val firstMetrics = FocusModeCalculator.computeFocusBand(
+            lineTops = lineTops,
+            lineBottoms = lineBottoms,
+            activeLine = 0,
+            topSpacerPx = topSpacer,
+            viewportHeightPx = viewportHeight,
+            maxScrollPx = maxScroll
+        )!!
+        assertEquals(0, firstMetrics.clearStartLineIndex)
+        assertEquals(1, firstMetrics.clearEndLineIndex)
+        val firstCenterInViewport =
+            (firstMetrics.viewportActiveTop(topSpacer, firstMetrics.targetScrollYPx.toFloat()) +
+                firstMetrics.viewportActiveBottom(topSpacer, firstMetrics.targetScrollYPx.toFloat())) / 2f
+        assertEquals(viewportHeight / 2f, firstCenterInViewport, 1.0f)
+    }
+
+    @Test
+    fun `focus mode mask stops stay monotonic with full opacity inside clear band`() {
+        val stops = FocusModeCalculator.computeMaskStops(
+            viewportHeightPx = 800f,
+            clearTopInViewport = 340f,
+            clearBottomInViewport = 460f,
+            featherPx = 20f,
+            outerAlpha = 0f
+        )
+        assertEquals(6, stops.size)
+        for (i in 1 until stops.size) {
+            assertTrue("Stops must be non-decreasing", stops[i].first >= stops[i - 1].first)
+        }
+        assertEquals(0f, stops[0].second, 0.001f)
+        assertEquals(1f, stops[2].second, 0.001f)
+        assertEquals(1f, stops[3].second, 0.001f)
+        assertEquals(0f, stops[5].second, 0.001f)
+    }
+
+    @Test
+    fun `candidate pagination supports 1 to 9 selection and wrap-around paging`() {
+        val state = CandidatePaginationState(CandidatePaginationState.NOVEL_CJK_SYMBOLS)
+        assertEquals(2, state.totalPages)
+        assertEquals(9, state.visibleCandidates.size)
+        assertEquals("「」", state.selectOneBased(1))
+        assertEquals("？", state.selectOneBased(9))
+        assertNull(state.selectOneBased(10))
+
+        val page2 = state.nextPage()
+        assertEquals(1, page2.clampedPage)
+        assertEquals("！", page2.selectOneBased(1))
+
+        // Wrapping nextPage -> back to page 0; previousPage from 0 -> wraps to last page
+        assertEquals(0, page2.nextPage().clampedPage)
+        assertEquals(1, state.previousPage().clampedPage)
+    }
+
+    @Test
+    fun `hardware keyboard key mapper maps digits, space, right, left, and editor shortcuts`() {
+        assertEquals(
+            CjkCandidateKeyAction.SelectIndex(0),
+            HardwareKeyboardKeyMapper.mapCandidateKey(KeyEvent.KEYCODE_1)
+        )
+        assertEquals(
+            CjkCandidateKeyAction.SelectIndex(8),
+            HardwareKeyboardKeyMapper.mapCandidateKey(KeyEvent.KEYCODE_NUMPAD_9)
+        )
+        assertEquals(
+            CjkCandidateKeyAction.NextPage,
+            HardwareKeyboardKeyMapper.mapCandidateKey(KeyEvent.KEYCODE_SPACE)
+        )
+        assertEquals(
+            CjkCandidateKeyAction.NextPage,
+            HardwareKeyboardKeyMapper.mapCandidateKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+        )
+        assertEquals(
+            CjkCandidateKeyAction.PreviousPage,
+            HardwareKeyboardKeyMapper.mapCandidateKey(KeyEvent.KEYCODE_DPAD_LEFT)
+        )
+        assertNull(
+            HardwareKeyboardKeyMapper.mapCandidateKey(KeyEvent.KEYCODE_1, isCtrlPressed = true)
+        )
+
+        assertEquals(
+            EditorHardwareShortcut.Undo,
+            HardwareKeyboardKeyMapper.mapEditorShortcut(KeyEvent.KEYCODE_Z, isCtrlPressed = true, isShiftPressed = false, isAltPressed = false)
+        )
+        assertEquals(
+            EditorHardwareShortcut.Redo,
+            HardwareKeyboardKeyMapper.mapEditorShortcut(KeyEvent.KEYCODE_Z, isCtrlPressed = true, isShiftPressed = true, isAltPressed = false)
+        )
+        assertEquals(
+            EditorHardwareShortcut.ToggleFocusMode,
+            HardwareKeyboardKeyMapper.mapEditorShortcut(KeyEvent.KEYCODE_F, isCtrlPressed = true, isShiftPressed = true, isAltPressed = false)
+        )
+        assertEquals(
+            EditorHardwareShortcut.ToggleCandidatePicker,
+            HardwareKeyboardKeyMapper.mapEditorShortcut(KeyEvent.KEYCODE_SLASH, isCtrlPressed = true, isShiftPressed = false, isAltPressed = false)
+        )
+    }
+}

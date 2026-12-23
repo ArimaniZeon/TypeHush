@@ -1,20 +1,25 @@
 package com.typehush.writer.ui.editor
 
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -23,6 +28,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
@@ -30,12 +36,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Visibility
@@ -53,23 +61,53 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.typehush.writer.data.model.EditorSettings
+import com.typehush.writer.domain.CandidatePaginationState
+import com.typehush.writer.domain.CjkCandidateKeyAction
+import com.typehush.writer.domain.EditorHardwareShortcut
+import com.typehush.writer.domain.FocusModeCalculator
+import com.typehush.writer.domain.HardwareKeyboardKeyMapper
 import com.typehush.writer.domain.NovelTextStats
 import com.typehush.writer.ui.theme.LocalTypeHushPalette
 import com.typehush.writer.ui.theme.toComposeFontFamily
@@ -91,6 +129,7 @@ fun EditorScreen(
     editorSettings: EditorSettings,
     isFullscreen: Boolean,
     isPreviewMode: Boolean,
+    isHardwareKeyboardConnected: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
     syncIndicator: TopSyncIndicator,
@@ -100,14 +139,17 @@ fun EditorScreen(
     onOpenDrawer: () -> Unit,
     onCreateFirstChapter: (title: String) -> Unit,
     onOpenWebDavSettings: () -> Unit,
+    onToggleFocusMode: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onTogglePreview: () -> Unit,
     onOpenAiAssistant: () -> Unit,
     onTriggerSync: () -> Unit,
     onOpenSettings: () -> Unit,
+    onRequestHideSoftKeyboard: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTypeHushPalette.current
+    val density = LocalDensity.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val scrollState = rememberScrollState()
     val fontFamily = editorSettings.fontFamily.toComposeFontFamily()
@@ -115,7 +157,103 @@ fun EditorScreen(
         handleColor = palette.accent,
         backgroundColor = palette.selectionBackground
     )
+
     var showCreateFirstChapterDialog by remember { mutableStateOf(false) }
+    var viewportHeightPx by remember { mutableIntStateOf(0) }
+    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var candidateState by remember { mutableStateOf(CandidatePaginationState()) }
+    var forceShowToolbarWithHwKeyboard by remember { mutableStateOf(false) }
+
+    val isFocusModeActive = hasActiveFile && !isPreviewMode && editorSettings.focusModeEnabled
+    val isComposingCjk = textFieldValue.composition != null
+    val shouldSuppressVirtualKeyboard = isHardwareKeyboardConnected &&
+        editorSettings.hideVirtualKeyboardWithHardwareKeyboard
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+
+    // Automatically hide the system virtual keyboard whenever a Bluetooth/physical keyboard
+    // is connected, while preserving active CJK IME candidate bars during composition.
+    LaunchedEffect(shouldSuppressVirtualKeyboard, isImeVisible, isComposingCjk) {
+        if (shouldSuppressVirtualKeyboard && isImeVisible && !isComposingCjk) {
+            keyboardController?.hide()
+            onRequestHideSoftKeyboard()
+        }
+    }
+
+    val editorTextStyle = remember(
+        palette.inkPrimary,
+        editorSettings.fontSizeSp,
+        editorSettings.lineHeightMultiplier,
+        fontFamily
+    ) {
+        TextStyle(
+            color = palette.inkPrimary,
+            fontSize = editorSettings.fontSizeSp.sp,
+            lineHeight = (editorSettings.fontSizeSp * editorSettings.lineHeightMultiplier).sp,
+            fontFamily = fontFamily
+        )
+    }
+
+    val normalVerticalPaddingDp = if (isFullscreen) 28.dp else 18.dp
+    val topSpacerPx = remember(isFocusModeActive, viewportHeightPx, normalVerticalPaddingDp, density) {
+        if (isFocusModeActive && viewportHeightPx > 0) {
+            viewportHeightPx / 2f
+        } else {
+            with(density) { normalVerticalPaddingDp.toPx() }
+        }
+    }
+    val topSpacerDp = with(density) { topSpacerPx.toDp() }
+    val bottomSpacerDp = when {
+        isFocusModeActive && viewportHeightPx > 0 -> with(density) { (viewportHeightPx / 2f).toDp() }
+        editorSettings.typewriterMode -> 360.dp
+        else -> 120.dp
+    }
+
+    val focusBandMetrics = remember(
+        isFocusModeActive,
+        textLayoutResult,
+        textFieldValue.selection.end,
+        textFieldValue.text.length,
+        topSpacerPx,
+        viewportHeightPx,
+        scrollState.maxValue
+    ) {
+        val layout = textLayoutResult
+        if (!isFocusModeActive || layout == null || layout.lineCount <= 0 || viewportHeightPx <= 0) {
+            null
+        } else {
+            val safeOffset = textFieldValue.selection.end.coerceIn(0, textFieldValue.text.length)
+            val activeLine = layout.getLineForOffset(safeOffset).coerceIn(0, layout.lineCount - 1)
+            val lineTops = List(layout.lineCount) { layout.getLineTop(it) }
+            val lineBottoms = List(layout.lineCount) { layout.getLineBottom(it) }
+            FocusModeCalculator.computeFocusBand(
+                lineTops = lineTops,
+                lineBottoms = lineBottoms,
+                activeLine = activeLine,
+                topSpacerPx = topSpacerPx,
+                viewportHeightPx = viewportHeightPx.toFloat(),
+                maxScrollPx = scrollState.maxValue,
+                surroundingClearLines = FocusModeCalculator.DEFAULT_SURROUNDING_CLEAR_LINES
+            )
+        }
+    }
+
+    // Force the active typing line to stay vertically centered in Focus Mode
+    LaunchedEffect(isFocusModeActive, focusBandMetrics?.targetScrollYPx, viewportHeightPx) {
+        if (isFocusModeActive && focusBandMetrics != null) {
+            scrollState.animateScrollTo(focusBandMetrics.targetScrollYPx)
+        }
+    }
+
+    fun insertCandidateSymbol(symbol: String) {
+        when (symbol) {
+            "「」" -> onToolbarAction(QuickToolbarAction.InsertPair("「", "」"))
+            "『』" -> onToolbarAction(QuickToolbarAction.InsertPair("『", "』"))
+            "《》" -> onToolbarAction(QuickToolbarAction.InsertPair("《", "》"))
+            "（）" -> onToolbarAction(QuickToolbarAction.InsertPair("（", "）"))
+            "【】" -> onToolbarAction(QuickToolbarAction.InsertPair("【", "】"))
+            else -> onToolbarAction(QuickToolbarAction.InsertText(symbol))
+        }
+    }
 
     Column(
         modifier = modifier
@@ -162,7 +300,9 @@ fun EditorScreen(
                         )
                         Text(
                             text = statusMessage ?: if (hasActiveFile) {
-                                "${stats.novelWordCount} 字 · 約 ${stats.estimatedReadMinutes} 分鐘"
+                                val hwPrefix = if (isHardwareKeyboardConnected) "⌨ " else ""
+                                val focusTag = if (editorSettings.focusModeEnabled) " · 專注" else ""
+                                "$hwPrefix${stats.novelWordCount} 字 · 約 ${stats.estimatedReadMinutes} 分鐘$focusTag"
                             } else {
                                 "空白工作區"
                             },
@@ -204,6 +344,17 @@ fun EditorScreen(
                         }
                     }
 
+                    // Focus Mode toggle (forced center line + 3-line sharp band + outer blur)
+                    if (hasActiveFile && !isPreviewMode) {
+                        IconButton(onClick = onToggleFocusMode) {
+                            Icon(
+                                imageVector = Icons.Rounded.CenterFocusStrong,
+                                contentDescription = if (editorSettings.focusModeEnabled) "關閉專注模式" else "開啟專注模式",
+                                tint = if (editorSettings.focusModeEnabled) palette.accent else palette.inkPrimary
+                            )
+                        }
+                    }
+
                     IconButton(onClick = onTogglePreview) {
                         Icon(
                             imageVector = if (isPreviewMode) Icons.Rounded.Edit else Icons.Rounded.Visibility,
@@ -223,7 +374,7 @@ fun EditorScreen(
                     IconButton(onClick = onToggleFullscreen) {
                         Icon(
                             imageVector = Icons.Rounded.Fullscreen,
-                            contentDescription = "進入全屏專注模式",
+                            contentDescription = "進入全屏模式",
                             tint = palette.inkPrimary
                         )
                     }
@@ -245,6 +396,8 @@ fun EditorScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .clipToBounds()
+                .onSizeChanged { viewportHeightPx = it.height }
         ) {
             if (!hasActiveFile) {
                 Column(
@@ -290,33 +443,240 @@ fun EditorScreen(
                         Text("設定 WebDAV 指定資料夾同步")
                     }
                 }
-            } else {
+            } else if (isPreviewMode) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(scrollState)
                         .padding(
                             horizontal = editorSettings.horizontalPaddingDp.dp,
-                            vertical = if (isFullscreen) 28.dp else 18.dp
+                            vertical = normalVerticalPaddingDp
                         )
                 ) {
-                    if (isPreviewMode) {
-                        MarkdownNovelPreview(
-                            markdown = textFieldValue.text,
-                            editorSettings = editorSettings
-                        )
-                    } else {
+                    MarkdownNovelPreview(
+                        markdown = textFieldValue.text,
+                        editorSettings = editorSettings
+                    )
+                }
+            } else {
+                val featherPx = with(density) { 14.dp.toPx() }
+                val supportsGpuBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+                // Layer 0 (Focus Mode): Subtle centered active-line spotlight highlight
+                if (isFocusModeActive && focusBandMetrics != null && viewportHeightPx > 0) {
+                    val activeTop = focusBandMetrics.viewportActiveTop(topSpacerPx, scrollState.value.toFloat())
+                    val activeBottom = focusBandMetrics.viewportActiveBottom(topSpacerPx, scrollState.value.toFloat())
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawWithContent {
+                                val top = activeTop.coerceIn(0f, size.height)
+                                val bottom = activeBottom.coerceIn(top, size.height)
+                                if (bottom > top) {
+                                    drawRect(
+                                        color = palette.accent.copy(alpha = 0.065f),
+                                        topLeft = Offset(0f, top - 2f),
+                                        size = Size(size.width, (bottom - top) + 4f)
+                                    )
+                                }
+                            }
+                    )
+                }
+
+                // Layer 1 (Focus Mode on Android 12+): True Gaussian-blurred outer text layer
+                // strictly outside the 3-line clear focus band (active line +/- 1 line).
+                if (isFocusModeActive && supportsGpuBlur && focusBandMetrics != null && viewportHeightPx > 0) {
+                    val clearTop = focusBandMetrics.viewportClearTop(topSpacerPx, scrollState.value.toFloat())
+                    val clearBottom = focusBandMetrics.viewportClearBottom(topSpacerPx, scrollState.value.toFloat())
+                    val inverseStops = FocusModeCalculator.computeMaskStops(
+                        viewportHeightPx = viewportHeightPx.toFloat(),
+                        clearTopInViewport = clearTop,
+                        clearBottomInViewport = clearBottom,
+                        featherPx = featherPx,
+                        outerAlpha = 0f
+                    ).map { (pos, sharpAlpha) ->
+                        pos to Color.Black.copy(alpha = (1f - sharpAlpha).coerceIn(0f, 1f))
+                    }.toTypedArray()
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = Brush.verticalGradient(*inverseStops),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .layout { measurable, constraints ->
+                                    val placeable = measurable.measure(
+                                        constraints.copy(maxHeight = Constraints.Infinity)
+                                    )
+                                    layout(constraints.maxWidth, constraints.maxHeight) {
+                                        placeable.place(0, -scrollState.value)
+                                    }
+                                }
+                                .padding(horizontal = editorSettings.horizontalPaddingDp.dp)
+                                .blur(radius = 4.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+                                .graphicsLayer { alpha = 0.48f }
+                        ) {
+                            Spacer(modifier = Modifier.height(topSpacerDp))
+                            BasicText(
+                                text = textFieldValue.text,
+                                style = editorTextStyle,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(modifier = Modifier.height(bottomSpacerDp))
+                        }
+                    }
+                }
+
+                // Layer 2: Real interactive BasicTextField (sharp inside active line +/- 1 line;
+                // smoothly masked out into the blurred layer above/below in Focus Mode)
+                val focusMaskModifier = if (isFocusModeActive && focusBandMetrics != null && viewportHeightPx > 0) {
+                    val clearTop = focusBandMetrics.viewportClearTop(topSpacerPx, scrollState.value.toFloat())
+                    val clearBottom = focusBandMetrics.viewportClearBottom(topSpacerPx, scrollState.value.toFloat())
+                    val sharpStops = FocusModeCalculator.computeMaskStops(
+                        viewportHeightPx = viewportHeightPx.toFloat(),
+                        clearTopInViewport = clearTop,
+                        clearBottomInViewport = clearBottom,
+                        featherPx = featherPx,
+                        outerAlpha = if (supportsGpuBlur) 0f else 0.20f
+                    ).map { (pos, alpha) ->
+                        pos to Color.Black.copy(alpha = alpha)
+                    }.toTypedArray()
+
+                    Modifier
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.verticalGradient(*sharpStops),
+                                blendMode = BlendMode.DstIn
+                            )
+                        }
+                } else {
+                    Modifier
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(focusMaskModifier)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(scrollState)
+                            .padding(horizontal = editorSettings.horizontalPaddingDp.dp)
+                    ) {
+                        Spacer(modifier = Modifier.height(topSpacerDp))
+
                         CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
                             BasicTextField(
                                 value = textFieldValue,
                                 onValueChange = onValueChange,
-                                modifier = Modifier.fillMaxWidth(),
-                                textStyle = TextStyle(
-                                    color = palette.inkPrimary,
-                                    fontSize = editorSettings.fontSizeSp.sp,
-                                    lineHeight = (editorSettings.fontSizeSp * editorSettings.lineHeightMultiplier).sp,
-                                    fontFamily = fontFamily
-                                ),
+                                onTextLayout = { textLayoutResult = it },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        val keyCode = keyEvent.nativeKeyEvent.keyCode
+
+                                        // 1. In-app CJK symbol/candidate pagination bar (1-9 select, Space/Right next, Left prev)
+                                        if (candidateState.isActive && editorSettings.hardwareKeyboardCjkCandidateNav) {
+                                            when (val action = HardwareKeyboardKeyMapper.mapCandidateKey(
+                                                keyCode = keyCode,
+                                                isCtrlPressed = keyEvent.isCtrlPressed,
+                                                isAltPressed = keyEvent.isAltPressed,
+                                                isMetaPressed = keyEvent.isMetaPressed
+                                            )) {
+                                                is CjkCandidateKeyAction.SelectIndex -> {
+                                                    candidateState.selectZeroBased(action.zeroBasedIndex)?.let { chosen ->
+                                                        insertCandidateSymbol(chosen)
+                                                        candidateState = CandidatePaginationState()
+                                                    }
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                                CjkCandidateKeyAction.NextPage -> {
+                                                    candidateState = candidateState.nextPage()
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                                CjkCandidateKeyAction.PreviousPage -> {
+                                                    candidateState = candidateState.previousPage()
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                                CjkCandidateKeyAction.CommitDefault -> {
+                                                    candidateState.selectZeroBased(0)?.let { chosen ->
+                                                        insertCandidateSymbol(chosen)
+                                                    }
+                                                    candidateState = CandidatePaginationState()
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                                CjkCandidateKeyAction.Cancel -> {
+                                                    candidateState = CandidatePaginationState()
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                                null -> Unit
+                                            }
+                                        }
+
+                                        // 2. While system CJK IME is composing, prevent Compose FocusManager
+                                        // from stealing DPAD/Page keys out of the editor and breaking composition
+                                        if (isComposingCjk &&
+                                            editorSettings.hardwareKeyboardCjkCandidateNav &&
+                                            HardwareKeyboardKeyMapper.isDirectionalNavigationKey(keyCode)
+                                        ) {
+                                            return@onPreviewKeyEvent true
+                                        }
+
+                                        // 3. Hardware keyboard writing shortcuts (when not composing)
+                                        if (!isComposingCjk) {
+                                            when (HardwareKeyboardKeyMapper.mapEditorShortcut(
+                                                keyCode = keyCode,
+                                                isCtrlPressed = keyEvent.isCtrlPressed,
+                                                isShiftPressed = keyEvent.isShiftPressed,
+                                                isAltPressed = keyEvent.isAltPressed
+                                            )) {
+                                                EditorHardwareShortcut.Undo -> {
+                                                    onToolbarAction(QuickToolbarAction.Undo)
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                                EditorHardwareShortcut.Redo -> {
+                                                    onToolbarAction(QuickToolbarAction.Redo)
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                                EditorHardwareShortcut.ToggleFocusMode -> {
+                                                    onToggleFocusMode()
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                                EditorHardwareShortcut.ToggleFullscreen -> {
+                                                    onToggleFullscreen()
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                                EditorHardwareShortcut.TriggerSync -> {
+                                                    onTriggerSync()
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                                EditorHardwareShortcut.ToggleCandidatePicker -> {
+                                                    candidateState = if (candidateState.isActive) {
+                                                        CandidatePaginationState()
+                                                    } else {
+                                                        CandidatePaginationState(CandidatePaginationState.NOVEL_CJK_SYMBOLS)
+                                                    }
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                                null -> Unit
+                                            }
+                                        }
+                                        false
+                                    },
+                                textStyle = editorTextStyle,
                                 cursorBrush = SolidColor(palette.cursorColor),
                                 decorationBox = { innerTextField ->
                                     Box(modifier = Modifier.fillMaxWidth()) {
@@ -336,17 +696,12 @@ fun EditorScreen(
                             )
                         }
 
-                        // Typewriter bottom breathing room so the active line stays comfortably mid-screen
-                        Spacer(
-                            modifier = Modifier.height(
-                                if (editorSettings.typewriterMode) 360.dp else 120.dp
-                            )
-                        )
+                        Spacer(modifier = Modifier.height(bottomSpacerDp))
                     }
                 }
             }
 
-            // Ultra-minimal floating control pill shown ONLY in Fullscreen Focus Mode
+            // Ultra-minimal floating control pill shown ONLY in Fullscreen Mode
             androidx.compose.animation.AnimatedVisibility(
                 visible = isFullscreen,
                 enter = fadeIn(),
@@ -372,6 +727,21 @@ fun EditorScreen(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
                             )
+                        }
+                        if (hasActiveFile && !isPreviewMode) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(onClick = onToggleFocusMode)
+                                    .padding(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CenterFocusStrong,
+                                    contentDescription = "專注模式",
+                                    tint = if (editorSettings.focusModeEnabled) palette.accent else palette.inkPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                         Box(
                             modifier = Modifier
@@ -404,14 +774,89 @@ fun EditorScreen(
             }
         }
 
-        // Quick Writing Toolbar pinned cleanly above keyboard (hidden in Preview mode or empty workspace)
-        if (hasActiveFile && !isPreviewMode) {
+        // Hardware Keyboard Candidate Pagination Bar (1-9 select, Space/Right next page, Left prev page)
+        if (hasActiveFile && !isPreviewMode && candidateState.isActive) {
+            HardwareCandidateBar(
+                state = candidateState,
+                onSelect = { chosen ->
+                    insertCandidateSymbol(chosen)
+                    candidateState = CandidatePaginationState()
+                },
+                onPrevPage = { candidateState = candidateState.previousPage() },
+                onNextPage = { candidateState = candidateState.nextPage() },
+                onClose = { candidateState = CandidatePaginationState() },
+                modifier = Modifier.then(if (isFullscreen) Modifier else Modifier.navigationBarsPadding())
+            )
+        } else if (hasActiveFile && !isPreviewMode && shouldSuppressVirtualKeyboard && !forceShowToolbarWithHwKeyboard) {
+            // Compact Bluetooth keyboard status bar when virtual keyboard & touch toolbar are hidden
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.toolbarBackground)
+                    .then(if (isFullscreen) Modifier else Modifier.navigationBarsPadding())
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Keyboard,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = if (isComposingCjk && editorSettings.hardwareKeyboardCjkCandidateNav) {
+                            "選字：1–9 選字 · 空白／→ 下頁 · ← 上頁"
+                        } else {
+                            "藍牙鍵盤模式 · Ctrl+/ 符號選字 · Ctrl+Shift+F 專注"
+                        },
+                        color = palette.inkSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "符號選字",
+                        color = palette.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable {
+                                candidateState = CandidatePaginationState(CandidatePaginationState.NOVEL_CJK_SYMBOLS)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                    Text(
+                        text = "快捷欄",
+                        color = palette.inkSecondary,
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { forceShowToolbarWithHwKeyboard = true }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        } else if (hasActiveFile && !isPreviewMode) {
+            // Quick Writing Toolbar pinned cleanly above keyboard (hidden in Preview mode or empty workspace)
             QuickWritingToolbar(
                 canUndo = canUndo,
                 canRedo = canRedo,
                 onAction = { action ->
                     if (action is QuickToolbarAction.HideKeyboard) {
                         keyboardController?.hide()
+                        onRequestHideSoftKeyboard()
+                        if (shouldSuppressVirtualKeyboard) {
+                            forceShowToolbarWithHwKeyboard = false
+                        }
                     } else {
                         onToolbarAction(action)
                     }
@@ -453,5 +898,96 @@ fun EditorScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun HardwareCandidateBar(
+    state: CandidatePaginationState,
+    onSelect: (String) -> Unit,
+    onPrevPage: () -> Unit,
+    onNextPage: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalTypeHushPalette.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(palette.toolbarBackground)
+    ) {
+        HorizontalDivider(color = palette.divider, thickness = 0.8.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                state.visibleCandidates.forEachIndexed { idx, candidate ->
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.surfaceElevated)
+                            .border(0.6.dp, palette.divider, RoundedCornerShape(8.dp))
+                            .clickable { onSelect(candidate) }
+                            .padding(horizontal = 7.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "${idx + 1}",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.accent
+                        )
+                        Text(
+                            text = if (candidate == "　　") "縮排" else candidate,
+                            fontSize = 13.sp,
+                            color = palette.inkPrimary
+                        )
+                    }
+                }
+            }
+            Text(
+                text = "←",
+                fontSize = 13.sp,
+                color = palette.inkPrimary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onPrevPage)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+            )
+            Text(
+                text = "${state.clampedPage + 1}/${state.totalPages}",
+                fontSize = 11.sp,
+                color = palette.inkSecondary
+            )
+            Text(
+                text = "→",
+                fontSize = 13.sp,
+                color = palette.inkPrimary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onNextPage)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+            )
+            Text(
+                text = "Esc",
+                fontSize = 11.sp,
+                color = palette.inkSecondary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onClose)
+                    .padding(horizontal = 5.dp, vertical = 4.dp)
+            )
+        }
     }
 }

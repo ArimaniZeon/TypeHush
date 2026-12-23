@@ -711,6 +711,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(isFullscreen = !it.isFullscreen) }
     }
 
+    fun toggleFocusMode() {
+        val currentEditor = _uiState.value.settings.editor
+        val updatedEditor = currentEditor.copy(focusModeEnabled = !currentEditor.focusModeEnabled)
+        _uiState.update { it.copy(settings = it.settings.copy(editor = updatedEditor)) }
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(editor = updatedEditor) }
+        }
+        showTransientStatus(
+            if (updatedEditor.focusModeEnabled) "已開啟專注模式（居中聚焦）" else "已關閉專注模式"
+        )
+    }
+
     fun togglePreviewMode() {
         _uiState.update { it.copy(isPreviewMode = !it.isPreviewMode) }
     }

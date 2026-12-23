@@ -87,6 +87,7 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     settings: AppSettings,
     initialTab: Int = 0,
+    isHardwareKeyboardConnected: Boolean = false,
     isTestingWebDav: Boolean,
     webDavTestResult: String?,
     isTestingAi: Boolean,
@@ -169,6 +170,7 @@ fun SettingsScreen(
         when (selectedTab) {
             0 -> AppearanceSettingsTab(
                 editor = settings.editor,
+                isHardwareKeyboardConnected = isHardwareKeyboardConnected,
                 onUpdate = onUpdateEditor
             )
 
@@ -211,6 +213,7 @@ fun SettingsScreen(
 @Composable
 private fun AppearanceSettingsTab(
     editor: EditorSettings,
+    isHardwareKeyboardConnected: Boolean,
     onUpdate: (EditorSettings) -> Unit
 ) {
     val palette = LocalTypeHushPalette.current
@@ -295,6 +298,15 @@ private fun AppearanceSettingsTab(
 
         HorizontalDivider(color = palette.divider)
 
+        SectionLabel("專注模式與打字體驗")
+
+        ToggleRow(
+            title = "專注模式（居中行聚焦＋上下模糊）",
+            subtitle = "強制將目前正在輸入的行鎖定在頁面正中央，僅保持當前行與上下各一行清晰可見，其餘文字柔焦模糊",
+            checked = editor.focusModeEnabled,
+            onCheckedChange = { onUpdate(editor.copy(focusModeEnabled = it)) }
+        )
+
         ToggleRow(
             title = "換行自動段首縮排（　　）",
             subtitle = "按下 Enter 換行時自動加入兩個全形中文空格",
@@ -314,6 +326,44 @@ private fun AppearanceSettingsTab(
             subtitle = "於右上角半透明浮動膠囊中顯示當前章節字數",
             checked = editor.showWordCountInFullscreen,
             onCheckedChange = { onUpdate(editor.copy(showWordCountInFullscreen = it)) }
+        )
+
+        HorizontalDivider(color = palette.divider)
+
+        SectionLabel("藍牙／外接實體鍵盤")
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = if (isHardwareKeyboardConnected) palette.accentSoft else palette.surfaceElevated,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.8.dp, palette.divider, RoundedCornerShape(10.dp))
+        ) {
+            Text(
+                text = if (isHardwareKeyboardConnected) {
+                    "⌨ 目前已偵測到外接藍牙／實體鍵盤（支援 Ctrl+Z 撤銷、Ctrl+Shift+F 專注模式、Ctrl+/ 符號選字）"
+                } else {
+                    "目前未偵測到外接藍牙／實體鍵盤；連接後將自動套用以下設定"
+                },
+                color = palette.inkPrimary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(11.dp)
+            )
+        }
+
+        ToggleRow(
+            title = "外接藍牙鍵盤時自動隱藏虛擬鍵盤",
+            subtitle = "連接實體鍵盤後自動收起系統虛擬鍵盤並保留較大寫作視野（中文／日文選字期間不中斷輸入法）",
+            checked = editor.hideVirtualKeyboardWithHardwareKeyboard,
+            onCheckedChange = { onUpdate(editor.copy(hideVirtualKeyboardWithHardwareKeyboard = it)) }
+        )
+
+        ToggleRow(
+            title = "實體鍵盤中／日文選字快捷鍵",
+            subtitle = "選字時支援數字鍵 1–9 直接選字、空白鍵或右鍵下一頁、左鍵上一頁，並防止方向鍵跳離編輯焦點",
+            checked = editor.hardwareKeyboardCjkCandidateNav,
+            onCheckedChange = { onUpdate(editor.copy(hardwareKeyboardCjkCandidateNav = it)) }
         )
     }
 }

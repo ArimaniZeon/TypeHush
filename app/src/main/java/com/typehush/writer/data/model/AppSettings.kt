@@ -26,7 +26,10 @@ data class EditorSettings(
     val horizontalPaddingDp: Float = 20f,
     val autoIndentOnNewLine: Boolean = true,
     val typewriterMode: Boolean = true,
-    val showWordCountInFullscreen: Boolean = true
+    val showWordCountInFullscreen: Boolean = true,
+    val focusModeEnabled: Boolean = false,
+    val hideVirtualKeyboardWithHardwareKeyboard: Boolean = true,
+    val hardwareKeyboardCjkCandidateNav: Boolean = true
 )
 
 @Serializable

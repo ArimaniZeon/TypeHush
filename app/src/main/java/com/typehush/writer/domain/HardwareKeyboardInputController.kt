@@ -1,0 +1,156 @@
+package com.typehush.writer.domain
+
+import android.view.KeyEvent
+
+sealed interface CjkCandidateKeyAction {
+    data class SelectIndex(val zeroBasedIndex: Int) : CjkCandidateKeyAction
+    data object NextPage : CjkCandidateKeyAction
+    data object PreviousPage : CjkCandidateKeyAction
+    data object CommitDefault : CjkCandidateKeyAction
+    data object Cancel : CjkCandidateKeyAction
+}
+
+sealed interface EditorHardwareShortcut {
+    data object Undo : EditorHardwareShortcut
+    data object Redo : EditorHardwareShortcut
+    data object ToggleFocusMode : EditorHardwareShortcut
+    data object ToggleFullscreen : EditorHardwareShortcut
+    data object TriggerSync : EditorHardwareShortcut
+    data object ToggleCandidatePicker : EditorHardwareShortcut
+}
+
+/**
+ * Pure pagination state for CJK / punctuation candidate selection via hardware keyboard:
+ * - Digits 1..9 select items on the current page.
+ * - Space or Right Arrow advances to the next page (wrapping smoothly).
+ * - Left Arrow returns to the previous page (wrapping smoothly).
+ */
+data class CandidatePaginationState(
+    val candidates: List<String> = emptyList(),
+    val pageSize: Int = 9,
+    val currentPage: Int = 0
+) {
+    val isActive: Boolean
+        get() = candidates.isNotEmpty()
+
+    val safePageSize: Int
+        get() = pageSize.coerceIn(1, 9)
+
+    val totalPages: Int
+        get() = if (candidates.isEmpty()) 0 else (candidates.size + safePageSize - 1) / safePageSize
+
+    val clampedPage: Int
+        get() = if (totalPages == 0) 0 else currentPage.coerceIn(0, totalPages - 1)
+
+    val visibleCandidates: List<String>
+        get() {
+            if (candidates.isEmpty()) return emptyList()
+            val start = clampedPage * safePageSize
+            val end = (start + safePageSize).coerceAtMost(candidates.size)
+            return candidates.subList(start, end)
+        }
+
+    fun nextPage(): CandidatePaginationState {
+        if (totalPages <= 1) return this
+        return copy(currentPage = (clampedPage + 1) % totalPages)
+    }
+
+    fun previousPage(): CandidatePaginationState {
+        if (totalPages <= 1) return this
+        return copy(currentPage = (clampedPage - 1 + totalPages) % totalPages)
+    }
+
+    fun selectOneBased(number: Int): String? {
+        if (number !in 1..safePageSize) return null
+        return visibleCandidates.getOrNull(number - 1)
+    }
+
+    fun selectZeroBased(index: Int): String? {
+        return visibleCandidates.getOrNull(index)
+    }
+
+    companion object {
+        /**
+         * Built-in novel writing CJK punctuation & symbol candidate set usable directly
+         * from a Bluetooth keyboard with 1-9 selection and Space/Right/Left paging.
+         */
+        val NOVEL_CJK_SYMBOLS: List<String> = listOf(
+            "「」", "『』", "《》", "……", "——", "，", "。", "、", "？",
+            "！", "：", "；", "（）", "【】", "·", "～", "　　", "—"
+        )
+    }
+}
+
+object HardwareKeyboardKeyMapper {
+
+    /**
+     * Maps a raw Android KeyEvent keyCode into a CJK candidate selection/paging action
+     * when candidate navigation is active.
+     */
+    fun mapCandidateKey(
+        keyCode: Int,
+        isCtrlPressed: Boolean = false,
+        isAltPressed: Boolean = false,
+        isMetaPressed: Boolean = false
+    ): CjkCandidateKeyAction? {
+        if (isCtrlPressed || isAltPressed || isMetaPressed) return null
+        return when (keyCode) {
+            KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_NUMPAD_1 -> CjkCandidateKeyAction.SelectIndex(0)
+            KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_NUMPAD_2 -> CjkCandidateKeyAction.SelectIndex(1)
+            KeyEvent.KEYCODE_3, KeyEvent.KEYCODE_NUMPAD_3 -> CjkCandidateKeyAction.SelectIndex(2)
+            KeyEvent.KEYCODE_4, KeyEvent.KEYCODE_NUMPAD_4 -> CjkCandidateKeyAction.SelectIndex(3)
+            KeyEvent.KEYCODE_5, KeyEvent.KEYCODE_NUMPAD_5 -> CjkCandidateKeyAction.SelectIndex(4)
+            KeyEvent.KEYCODE_6, KeyEvent.KEYCODE_NUMPAD_6 -> CjkCandidateKeyAction.SelectIndex(5)
+            KeyEvent.KEYCODE_7, KeyEvent.KEYCODE_NUMPAD_7 -> CjkCandidateKeyAction.SelectIndex(6)
+            KeyEvent.KEYCODE_8, KeyEvent.KEYCODE_NUMPAD_8 -> CjkCandidateKeyAction.SelectIndex(7)
+            KeyEvent.KEYCODE_9, KeyEvent.KEYCODE_NUMPAD_9 -> CjkCandidateKeyAction.SelectIndex(8)
+            KeyEvent.KEYCODE_SPACE,
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_PAGE_DOWN -> CjkCandidateKeyAction.NextPage
+            KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_PAGE_UP -> CjkCandidateKeyAction.PreviousPage
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER -> CjkCandidateKeyAction.CommitDefault
+            KeyEvent.KEYCODE_ESCAPE -> CjkCandidateKeyAction.Cancel
+            else -> null
+        }
+    }
+
+    /**
+     * Maps hardware keyboard editor shortcuts when not actively composing CJK candidates.
+     */
+    fun mapEditorShortcut(
+        keyCode: Int,
+        isCtrlPressed: Boolean,
+        isShiftPressed: Boolean,
+        isAltPressed: Boolean
+    ): EditorHardwareShortcut? {
+        return when {
+            isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_Z ->
+                EditorHardwareShortcut.Undo
+            isCtrlPressed && !isAltPressed && isShiftPressed && keyCode == KeyEvent.KEYCODE_Z ->
+                EditorHardwareShortcut.Redo
+            isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_Y ->
+                EditorHardwareShortcut.Redo
+            isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_S ->
+                EditorHardwareShortcut.TriggerSync
+            (isCtrlPressed && isShiftPressed && keyCode == KeyEvent.KEYCODE_F) ||
+                (isAltPressed && !isCtrlPressed && keyCode == KeyEvent.KEYCODE_F) ->
+                EditorHardwareShortcut.ToggleFocusMode
+            keyCode == KeyEvent.KEYCODE_F11 ->
+                EditorHardwareShortcut.ToggleFullscreen
+            isCtrlPressed && !isAltPressed && keyCode == KeyEvent.KEYCODE_SLASH ->
+                EditorHardwareShortcut.ToggleCandidatePicker
+            else -> null
+        }
+    }
+
+    fun isDirectionalNavigationKey(keyCode: Int): Boolean {
+        return keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+            keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+            keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+            keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+            keyCode == KeyEvent.KEYCODE_PAGE_UP ||
+            keyCode == KeyEvent.KEYCODE_PAGE_DOWN
+    }
+}
