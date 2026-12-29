@@ -1,7 +1,6 @@
 package com.typehush.writer.ui.editor
 
 import android.os.Build
-import android.view.KeyEvent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -29,11 +28,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.LocalTextSelectionColors
-import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -62,7 +56,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -82,30 +75,13 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isAltPressed
-import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.isMetaPressed
-import androidx.compose.ui.input.key.isShiftPressed
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.SoftwareKeyboardController
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.intl.Locale as ComposeLocale
-import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -118,12 +94,9 @@ import com.typehush.writer.domain.CandidatePaginationState
 import com.typehush.writer.domain.CjkCandidateKeyAction
 import com.typehush.writer.domain.EditorHardwareShortcut
 import com.typehush.writer.domain.FocusModeCalculator
-import com.typehush.writer.domain.HardwareKeyboardCursorHelper
-import com.typehush.writer.domain.HardwareKeyboardKeyMapper
 import com.typehush.writer.domain.InputLanguagePreset
 import com.typehush.writer.domain.NovelTextStats
 import com.typehush.writer.ui.theme.LocalTypeHushPalette
-import com.typehush.writer.ui.theme.toComposeFontFamily
 import kotlinx.coroutines.delay
 
 enum class TopSyncIndicator {
@@ -167,19 +140,12 @@ fun EditorScreen(
 ) {
     val palette = LocalTypeHushPalette.current
     val density = LocalDensity.current
-    val focusManager = LocalFocusManager.current
-    val editorFocusRequester = remember { FocusRequester() }
     val realKeyboardController = LocalSoftwareKeyboardController.current
     val scrollState = rememberScrollState()
-    val fontFamily = editorSettings.fontFamily.toComposeFontFamily()
-    val selectionColors = TextSelectionColors(
-        handleColor = palette.accent,
-        backgroundColor = palette.selectionBackground
-    )
 
     var showCreateFirstChapterDialog by remember { mutableStateOf(false) }
     var viewportHeightPx by remember { mutableIntStateOf(0) }
-    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var editorLineMetrics by remember { mutableStateOf<EditorLineMetrics?>(null) }
     var candidateState by remember { mutableStateOf(CandidatePaginationState()) }
     var forceShowToolbarWithHwKeyboard by remember { mutableStateOf(false) }
     var activeInputLanguage by remember { mutableStateOf(InputLanguagePreset.AUTO) }
@@ -195,14 +161,6 @@ fun EditorScreen(
     val imeHeightDp = with(density) { imeBottomPx.toDp() }
     val isFullVirtualKeyboardVisible = imeHeightDp > 140.dp
 
-    val editorHintLocales = remember(activeInputLanguage) {
-        if (activeInputLanguage.bcp47Tags.isEmpty()) {
-            LocaleList.Empty
-        } else {
-            LocaleList(activeInputLanguage.bcp47Tags.map { ComposeLocale(it) })
-        }
-    }
-
     fun switchInputLanguage(target: InputLanguagePreset) {
         activeInputLanguage = target
         languageSwitchGeneration += 1
@@ -217,44 +175,8 @@ fun EditorScreen(
         }
     }
 
-    // Re-establish InputConnection with the newly selected EditorInfo.hintLocales so Gboard
-    // switches immediately between 繁中 / 日文 / English without opening the virtual keyboard.
-    LaunchedEffect(languageSwitchGeneration) {
-        if (languageSwitchGeneration > 0 && hasActiveFile && !isPreviewMode) {
-            delay(16)
-            focusManager.clearFocus(force = true)
-            delay(36)
-            runCatching { editorFocusRequester.requestFocus() }
-        }
-    }
-
-    // Override LocalSoftwareKeyboardController for BasicTextField so tapping text to place
-    // the cursor NEVER requests Android to pop up the virtual keyboard while a Bluetooth
-    // keyboard is active (keeping InputConnection alive for hardware typing and Gboard CJK).
-    val editorKeyboardController = remember(
-        shouldSuppressVirtualKeyboard,
-        realKeyboardController,
-        onRequestHideSoftKeyboard
-    ) {
-        if (shouldSuppressVirtualKeyboard) {
-            object : SoftwareKeyboardController {
-                override fun show() {
-                    realKeyboardController?.hide()
-                    onRequestHideSoftKeyboard()
-                }
-
-                override fun hide() {
-                    realKeyboardController?.hide()
-                    onRequestHideSoftKeyboard()
-                }
-            }
-        } else {
-            realKeyboardController
-        }
-    }
-
-    // Automatically hide ONLY full-height virtual keyboards (> 140dp) while a Bluetooth keyboard
-    // is active, preserving Gboard's compact physical-keyboard candidate/suggestion strips (<= 140dp).
+    // Safety net: if an OEM still forces a full-height virtual keyboard (> 140dp) while a
+    // Bluetooth keyboard is active, hide it while keeping Gboard's compact candidate strip (<= 140dp).
     LaunchedEffect(shouldSuppressVirtualKeyboard, isFullVirtualKeyboardVisible) {
         if (shouldSuppressVirtualKeyboard && isFullVirtualKeyboardVisible) {
             sawFullVirtualKeyboardWithHardware = true
@@ -263,20 +185,6 @@ fun EditorScreen(
         } else if (!systemImeStatus.showVirtualKeyboardWithHardKeyboard && !isFullVirtualKeyboardVisible) {
             sawFullVirtualKeyboardWithHardware = false
         }
-    }
-
-    val editorTextStyle = remember(
-        palette.inkPrimary,
-        editorSettings.fontSizeSp,
-        editorSettings.lineHeightMultiplier,
-        fontFamily
-    ) {
-        TextStyle(
-            color = palette.inkPrimary,
-            fontSize = editorSettings.fontSizeSp.sp,
-            lineHeight = (editorSettings.fontSizeSp * editorSettings.lineHeightMultiplier).sp,
-            fontFamily = fontFamily
-        )
     }
 
     val normalVerticalPaddingDp = if (isFullscreen) 28.dp else 18.dp
@@ -296,25 +204,19 @@ fun EditorScreen(
 
     val focusBandMetrics = remember(
         isFocusModeActive,
-        textLayoutResult,
-        textFieldValue.selection.end,
-        textFieldValue.text.length,
+        editorLineMetrics,
         topSpacerPx,
         viewportHeightPx,
         scrollState.maxValue
     ) {
-        val layout = textLayoutResult
-        if (!isFocusModeActive || layout == null || layout.lineCount <= 0 || viewportHeightPx <= 0) {
+        val metrics = editorLineMetrics
+        if (!isFocusModeActive || metrics == null || metrics.lineTops.isEmpty() || viewportHeightPx <= 0) {
             null
         } else {
-            val safeOffset = textFieldValue.selection.end.coerceIn(0, textFieldValue.text.length)
-            val activeLine = layout.getLineForOffset(safeOffset).coerceIn(0, layout.lineCount - 1)
-            val lineTops = List(layout.lineCount) { layout.getLineTop(it) }
-            val lineBottoms = List(layout.lineCount) { layout.getLineBottom(it) }
             FocusModeCalculator.computeFocusBand(
-                lineTops = lineTops,
-                lineBottoms = lineBottoms,
-                activeLine = activeLine,
+                lineTops = metrics.lineTops,
+                lineBottoms = metrics.lineBottoms,
+                activeLine = metrics.activeLine,
                 topSpacerPx = topSpacerPx,
                 viewportHeightPx = viewportHeightPx.toFloat(),
                 maxScrollPx = scrollState.maxValue,
@@ -612,9 +514,10 @@ fun EditorScreen(
                                 .graphicsLayer { alpha = 0.48f }
                         ) {
                             Spacer(modifier = Modifier.height(topSpacerDp))
-                            BasicText(
+                            NativeBlurMirrorText(
                                 text = textFieldValue.text,
-                                style = editorTextStyle,
+                                editorSettings = editorSettings,
+                                palette = palette,
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(modifier = Modifier.height(bottomSpacerDp))
@@ -622,7 +525,7 @@ fun EditorScreen(
                     }
                 }
 
-                // Layer 2: Real interactive BasicTextField (sharp inside active line +/- 1 line;
+                // Layer 2: Real interactive Android native EditText (sharp inside active line +/- 1 line;
                 // smoothly masked out into the blurred layer above/below in Focus Mode)
                 val focusMaskModifier = if (isFocusModeActive && focusBandMetrics != null && viewportHeightPx > 0) {
                     val clearTop = focusBandMetrics.viewportClearTop(topSpacerPx, scrollState.value.toFloat())
@@ -663,198 +566,96 @@ fun EditorScreen(
                     ) {
                         Spacer(modifier = Modifier.height(topSpacerDp))
 
-                        CompositionLocalProvider(
-                            LocalTextSelectionColors provides selectionColors,
-                            LocalSoftwareKeyboardController provides editorKeyboardController
-                        ) {
-                            BasicTextField(
-                                value = textFieldValue,
-                                onValueChange = onValueChange,
-                                onTextLayout = { textLayoutResult = it },
-                                keyboardOptions = KeyboardOptions(
-                                    autoCorrectEnabled = false,
-                                    showKeyboardOnFocus = !shouldSuppressVirtualKeyboard,
-                                    hintLocales = editorHintLocales
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(editorFocusRequester)
-                                    .onPreviewKeyEvent { keyEvent ->
-                                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                        val keyCode = keyEvent.nativeKeyEvent.keyCode
-
-                                        // 1. In-app CJK symbol/candidate pagination bar (1-9 select, Space/Right next, Left prev)
-                                        if (candidateState.isActive && editorSettings.hardwareKeyboardCjkCandidateNav) {
-                                            when (val action = HardwareKeyboardKeyMapper.mapCandidateKey(
-                                                keyCode = keyCode,
-                                                isCtrlPressed = keyEvent.isCtrlPressed,
-                                                isAltPressed = keyEvent.isAltPressed,
-                                                isMetaPressed = keyEvent.isMetaPressed
-                                            )) {
-                                                is CjkCandidateKeyAction.SelectIndex -> {
-                                                    candidateState.selectZeroBased(action.zeroBasedIndex)?.let { chosen ->
-                                                        insertCandidateSymbol(chosen)
-                                                        candidateState = CandidatePaginationState()
-                                                    }
-                                                    return@onPreviewKeyEvent true
-                                                }
-                                                CjkCandidateKeyAction.NextPage -> {
-                                                    candidateState = candidateState.nextPage()
-                                                    return@onPreviewKeyEvent true
-                                                }
-                                                CjkCandidateKeyAction.PreviousPage -> {
-                                                    candidateState = candidateState.previousPage()
-                                                    return@onPreviewKeyEvent true
-                                                }
-                                                CjkCandidateKeyAction.CommitDefault -> {
-                                                    candidateState.selectZeroBased(0)?.let { chosen ->
-                                                        insertCandidateSymbol(chosen)
-                                                    }
-                                                    candidateState = CandidatePaginationState()
-                                                    return@onPreviewKeyEvent true
-                                                }
-                                                CjkCandidateKeyAction.Cancel -> {
-                                                    candidateState = CandidatePaginationState()
-                                                    return@onPreviewKeyEvent true
-                                                }
-                                                null -> Unit
-                                            }
+                        NativeNovelEditor(
+                            textFieldValue = textFieldValue,
+                            editorSettings = editorSettings,
+                            palette = palette,
+                            suppressVirtualKeyboard = shouldSuppressVirtualKeyboard,
+                            isFocusModeActive = isFocusModeActive,
+                            isSymbolCandidateBarActive = candidateState.isActive,
+                            activeInputLanguage = activeInputLanguage,
+                            languageSwitchGeneration = languageSwitchGeneration,
+                            onValueChange = onValueChange,
+                            onLineMetricsChanged = { editorLineMetrics = it },
+                            onSymbolCandidateKeyAction = { action ->
+                                when (action) {
+                                    is CjkCandidateKeyAction.SelectIndex -> {
+                                        candidateState.selectZeroBased(action.zeroBasedIndex)?.let { chosen ->
+                                            insertCandidateSymbol(chosen)
+                                            candidateState = CandidatePaginationState()
                                         }
-
-                                        // 2. Quick input language switching (works even while composing;
-                                        // intentionally never consumes Shift+Space so Gboard native switch keeps working)
-                                        when (val langShortcut = HardwareKeyboardKeyMapper.mapLanguageShortcut(
-                                            keyCode = keyCode,
-                                            isCtrlPressed = keyEvent.isCtrlPressed,
-                                            isShiftPressed = keyEvent.isShiftPressed,
-                                            isAltPressed = keyEvent.isAltPressed
-                                        )) {
-                                            EditorHardwareShortcut.CycleInputLanguage -> {
-                                                val next = activeInputLanguage.nextCyclePreset(
-                                                    detectedSystemLocaleTag = systemImeStatus.currentLocaleTag
-                                                )
-                                                switchInputLanguage(next)
-                                                return@onPreviewKeyEvent true
-                                            }
-                                            is EditorHardwareShortcut.SelectInputLanguage -> {
-                                                switchInputLanguage(langShortcut.preset)
-                                                return@onPreviewKeyEvent true
-                                            }
-                                            EditorHardwareShortcut.OpenSystemImePicker -> {
-                                                onOpenSystemImePicker()
-                                                return@onPreviewKeyEvent true
-                                            }
-                                            else -> Unit
+                                        true
+                                    }
+                                    CjkCandidateKeyAction.NextPage -> {
+                                        candidateState = candidateState.nextPage()
+                                        true
+                                    }
+                                    CjkCandidateKeyAction.PreviousPage -> {
+                                        candidateState = candidateState.previousPage()
+                                        true
+                                    }
+                                    CjkCandidateKeyAction.CommitDefault -> {
+                                        candidateState.selectZeroBased(0)?.let { chosen ->
+                                            insertCandidateSymbol(chosen)
                                         }
-
-                                        // 3. While system CJK IME (e.g. Gboard) is actively composing, pass all
-                                        // candidate selection & navigation keys (1-9, Space, arrows, Enter) untouched.
-                                        if (isComposingCjk) {
-                                            return@onPreviewKeyEvent false
-                                        }
-
-                                        // 4. Normal editing: explicitly guarantee Left/Right/Home/End cursor navigation
-                                        // (so horizontal arrow keys NEVER get swallowed or stolen by focus traversal)
-                                        if (!keyEvent.isCtrlPressed && !keyEvent.isAltPressed && !keyEvent.isMetaPressed) {
-                                            val extend = keyEvent.isShiftPressed
-                                            val moved = when (keyCode) {
-                                                KeyEvent.KEYCODE_DPAD_LEFT -> HardwareKeyboardCursorHelper.moveLeft(
-                                                    text = textFieldValue.text,
-                                                    selectionStart = textFieldValue.selection.start,
-                                                    selectionEnd = textFieldValue.selection.end,
-                                                    extendSelection = extend
-                                                )
-                                                KeyEvent.KEYCODE_DPAD_RIGHT -> HardwareKeyboardCursorHelper.moveRight(
-                                                    text = textFieldValue.text,
-                                                    selectionStart = textFieldValue.selection.start,
-                                                    selectionEnd = textFieldValue.selection.end,
-                                                    extendSelection = extend
-                                                )
-                                                KeyEvent.KEYCODE_MOVE_HOME -> HardwareKeyboardCursorHelper.moveToLineStart(
-                                                    text = textFieldValue.text,
-                                                    selectionStart = textFieldValue.selection.start,
-                                                    selectionEnd = textFieldValue.selection.end,
-                                                    extendSelection = extend
-                                                )
-                                                KeyEvent.KEYCODE_MOVE_END -> HardwareKeyboardCursorHelper.moveToLineEnd(
-                                                    text = textFieldValue.text,
-                                                    selectionStart = textFieldValue.selection.start,
-                                                    selectionEnd = textFieldValue.selection.end,
-                                                    extendSelection = extend
-                                                )
-                                                else -> null
-                                            }
-                                            if (moved != null) {
-                                                onValueChange(
-                                                    textFieldValue.copy(
-                                                        selection = TextRange(moved.start, moved.end)
-                                                    )
-                                                )
-                                                return@onPreviewKeyEvent true
-                                            }
-                                        }
-
-                                        // 5. Hardware keyboard writing shortcuts
-                                        when (HardwareKeyboardKeyMapper.mapEditorShortcut(
-                                            keyCode = keyCode,
-                                            isCtrlPressed = keyEvent.isCtrlPressed,
-                                            isShiftPressed = keyEvent.isShiftPressed,
-                                            isAltPressed = keyEvent.isAltPressed
-                                        )) {
-                                            EditorHardwareShortcut.Undo -> {
-                                                onToolbarAction(QuickToolbarAction.Undo)
-                                                return@onPreviewKeyEvent true
-                                            }
-                                            EditorHardwareShortcut.Redo -> {
-                                                onToolbarAction(QuickToolbarAction.Redo)
-                                                return@onPreviewKeyEvent true
-                                            }
-                                            EditorHardwareShortcut.ToggleFocusMode -> {
-                                                onToggleFocusMode()
-                                                return@onPreviewKeyEvent true
-                                            }
-                                            EditorHardwareShortcut.ToggleFullscreen -> {
-                                                onToggleFullscreen()
-                                                return@onPreviewKeyEvent true
-                                            }
-                                            EditorHardwareShortcut.TriggerSync -> {
-                                                onTriggerSync()
-                                                return@onPreviewKeyEvent true
-                                            }
-                                            EditorHardwareShortcut.ToggleCandidatePicker -> {
-                                                candidateState = if (candidateState.isActive) {
-                                                    CandidatePaginationState()
-                                                } else {
-                                                    CandidatePaginationState(CandidatePaginationState.NOVEL_CJK_SYMBOLS)
-                                                }
-                                                return@onPreviewKeyEvent true
-                                            }
-                                            EditorHardwareShortcut.CycleInputLanguage,
-                                            is EditorHardwareShortcut.SelectInputLanguage,
-                                            EditorHardwareShortcut.OpenSystemImePicker,
-                                            null -> Unit
-                                        }
-                                        false
-                                    },
-                                textStyle = editorTextStyle,
-                                cursorBrush = SolidColor(palette.cursorColor),
-                                decorationBox = { innerTextField ->
-                                    Box(modifier = Modifier.fillMaxWidth()) {
-                                        if (textFieldValue.text.isEmpty()) {
-                                            Text(
-                                                text = "從這裡開始落筆……",
-                                                style = TextStyle(
-                                                    color = palette.inkSecondary.copy(alpha = 0.55f),
-                                                    fontSize = editorSettings.fontSizeSp.sp,
-                                                    fontFamily = fontFamily
-                                                )
-                                            )
-                                        }
-                                        innerTextField()
+                                        candidateState = CandidatePaginationState()
+                                        true
+                                    }
+                                    CjkCandidateKeyAction.Cancel -> {
+                                        candidateState = CandidatePaginationState()
+                                        true
                                     }
                                 }
-                            )
-                        }
+                            },
+                            onHardwareShortcut = { shortcut ->
+                                when (shortcut) {
+                                    EditorHardwareShortcut.CycleInputLanguage -> {
+                                        val next = activeInputLanguage.nextCyclePreset(
+                                            detectedSystemLocaleTag = systemImeStatus.currentLocaleTag
+                                        )
+                                        switchInputLanguage(next)
+                                        true
+                                    }
+                                    is EditorHardwareShortcut.SelectInputLanguage -> {
+                                        switchInputLanguage(shortcut.preset)
+                                        true
+                                    }
+                                    EditorHardwareShortcut.OpenSystemImePicker -> {
+                                        onOpenSystemImePicker()
+                                        true
+                                    }
+                                    EditorHardwareShortcut.Undo -> {
+                                        onToolbarAction(QuickToolbarAction.Undo)
+                                        true
+                                    }
+                                    EditorHardwareShortcut.Redo -> {
+                                        onToolbarAction(QuickToolbarAction.Redo)
+                                        true
+                                    }
+                                    EditorHardwareShortcut.ToggleFocusMode -> {
+                                        onToggleFocusMode()
+                                        true
+                                    }
+                                    EditorHardwareShortcut.ToggleFullscreen -> {
+                                        onToggleFullscreen()
+                                        true
+                                    }
+                                    EditorHardwareShortcut.TriggerSync -> {
+                                        onTriggerSync()
+                                        true
+                                    }
+                                    EditorHardwareShortcut.ToggleCandidatePicker -> {
+                                        candidateState = if (candidateState.isActive) {
+                                            CandidatePaginationState()
+                                        } else {
+                                            CandidatePaginationState(CandidatePaginationState.NOVEL_CJK_SYMBOLS)
+                                        }
+                                        true
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
 
                         Spacer(modifier = Modifier.height(bottomSpacerDp))
                     }

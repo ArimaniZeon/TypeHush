@@ -7,6 +7,16 @@
 
 ---
 
+## [v0.6.0] - 2026-12-29
+
+### 核心架構升級與問題修復
+- **切換為 Android 原生 `EditText` 編輯器核心（徹底根治 Gboard 藍牙鍵盤相容性）**：
+  - 移除先前因 Jetpack Compose 1.7 `BasicTextField` 內部無條件呼叫 `WindowInsetsController.show(IME)` 所引發的強制彈出虛擬鍵盤問題，改以原生 [`NovelEditText`](app/src/main/java/com/typehush/writer/ui/editor/NativeNovelEditText.kt) 搭配 Android 原生 `showSoftInputOnFocus` 與 `EditableInputConnection` 實作編輯區。
+  - 連接藍牙鍵盤使用 Gboard 時，與其他原生 Android App 保持完全一致的實體鍵盤行為：點擊定位光標絕不彈出虛擬鍵盤、支援 Gboard 原生數字鍵 `1–9` 選字與方向鍵游標移動／翻頁、支援無須失焦重連的 `EditText.imeHintLocales`＋`restartInput()` 即時切換繁中／日文／英文。
+  - 專注模式同步升級為讀取原生 `EditText.layout` 行高座標並搭配 `NativeBlurMirrorText` 原生鏡像模糊層，確保清晰三行與上下高斯模糊區域達成像素級對齊，完整保留所有護眼主題、字體行距、自動縮排、快捷欄、復原重做、全文搜尋跳轉、WebDAV 與 AI 寫作助手體驗。
+
+---
+
 ## [v0.5.0] - 2026-12-23
 
 ### 新增功能與體驗優化

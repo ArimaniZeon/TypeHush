@@ -268,4 +268,26 @@ class FocusModeAndHardwareKeyboardTest {
             HardwareKeyboardKeyMapper.mapLanguageShortcut(KeyEvent.KEYCODE_DPAD_RIGHT, isCtrlPressed = false, isShiftPressed = false, isAltPressed = false)
         )
     }
+
+    @Test
+    fun `native EditText line metrics drive Focus Mode centering identically`() {
+        val metrics = com.typehush.writer.ui.editor.EditorLineMetrics(
+            lineTops = listOf(0f, 50f, 100f, 150f, 200f),
+            lineBottoms = listOf(50f, 100f, 150f, 200f, 250f),
+            activeLine = 2
+        )
+        val band = FocusModeCalculator.computeFocusBand(
+            lineTops = metrics.lineTops,
+            lineBottoms = metrics.lineBottoms,
+            activeLine = metrics.activeLine,
+            topSpacerPx = 400f,
+            viewportHeightPx = 800f,
+            maxScrollPx = 1000
+        )!!
+        assertEquals(2, band.activeLineIndex)
+        assertEquals(1, band.clearStartLineIndex)
+        assertEquals(3, band.clearEndLineIndex)
+        assertEquals(50f, band.clearBandTopPx, 0.01f)
+        assertEquals(200f, band.clearBandBottomPx, 0.01f)
+    }
 }
