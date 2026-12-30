@@ -81,6 +81,8 @@ fun ChapterTreeDrawer(
     tree: List<NovelNode>,
     activeFilePath: String?,
     webDavEnabled: Boolean,
+    syncPolicyLabel: String = "",
+    pendingUploadCount: Int = 0,
     isSyncing: Boolean,
     lastSyncLabel: String?,
     searchQuery: String,
@@ -151,11 +153,19 @@ fun ChapterTreeDrawer(
                         text = when {
                             isSyncing -> "正在同步 WebDAV……"
                             !webDavEnabled -> "本地離線模式"
-                            lastSyncLabel != null -> "上次同步：$lastSyncLabel"
+                            pendingUploadCount > 0 -> {
+                                val modePrefix = syncPolicyLabel.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
+                                "${modePrefix}本機 $pendingUploadCount 份待上傳"
+                            }
+                            lastSyncLabel != null -> {
+                                val modeSuffix = syncPolicyLabel.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
+                                "上次同步：$lastSyncLabel$modeSuffix"
+                            }
+                            syncPolicyLabel.isNotBlank() -> syncPolicyLabel
                             else -> "WebDAV 已啟用"
                         },
                         fontSize = 12.sp,
-                        color = palette.inkSecondary
+                        color = if (webDavEnabled && pendingUploadCount > 0) palette.accent else palette.inkSecondary
                     )
                 }
 

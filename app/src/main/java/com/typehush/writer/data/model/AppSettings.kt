@@ -34,6 +34,25 @@ data class EditorSettings(
 )
 
 @Serializable
+enum class WebDavSyncMode(
+    val displayName: String,
+    val description: String
+) {
+    INTERVAL(
+        displayName = "定時批次推送同步",
+        description = "編輯內容照舊密集保存於本機，僅每隔指定時間自動推送有異動的文件至雲端（無修改時不消耗流量）"
+    ),
+    MANUAL_ONLY(
+        displayName = "禁止自動同步（僅手動同步）",
+        description = "完全禁止啟動與背景自動同步，所有編輯暫存於本機，僅在您手動點擊「同步」按鈕時才同步"
+    ),
+    REALTIME(
+        displayName = "編輯停止後即時同步",
+        description = "本地自動保存後約 5 秒自動背景同步，並於啟動時自動拉取（適合無流量限制的自架 NAS）"
+    )
+}
+
+@Serializable
 data class WebDavConfig(
     val enabled: Boolean = false,
     val serverUrl: String = "",
@@ -41,7 +60,9 @@ data class WebDavConfig(
     val password: String = "",
     val remoteRootPath: String = "",
     val autoSyncEnabled: Boolean = true,
-    val syncSpecificFolderOnly: Boolean = true
+    val syncSpecificFolderOnly: Boolean = true,
+    val syncMode: WebDavSyncMode? = null,
+    val syncIntervalMinutes: Int = DEFAULT_SYNC_INTERVAL_MINUTES
 ) {
     val trimmedRemoteFolder: String
         get() = remoteRootPath.trim().trim('/')
@@ -51,6 +72,46 @@ data class WebDavConfig(
 
     val displayRemoteFolderPath: String
         get() = if (trimmedRemoteFolder.isEmpty()) "/" else "/$trimmedRemoteFolder"
+
+    /**
+     * Backward-compatible effective sync policy:
+     * - If syncMode is explicitly stored, honor it.
+     * - Otherwise migrate legacy v0.6.0 autoSyncEnabled flag cleanly.
+     */
+    val effectiveSyncMode: WebDavSyncMode
+        get() = syncMode ?: if (autoSyncEnabled) WebDavSyncMode.REALTIME else WebDavSyncMode.MANUAL_ONLY
+
+    val safeSyncIntervalMinutes: Int
+        get() = syncIntervalMinutes.coerceIn(MIN_SYNC_INTERVAL_MINUTES, MAX_SYNC_INTERVAL_MINUTES)
+
+    val syncIntervalMillis: Long
+        get() = safeSyncIntervalMinutes * 60_000L
+
+    val allowsAutomaticStartupSync: Boolean
+        get() = effectiveSyncMode == WebDavSyncMode.REALTIME
+
+    val allowsRealtimeAutoSync: Boolean
+        get() = effectiveSyncMode == WebDavSyncMode.REALTIME
+
+    val allowsIntervalAutoSync: Boolean
+        get() = effectiveSyncMode == WebDavSyncMode.INTERVAL
+
+    val isManualSyncOnly: Boolean
+        get() = effectiveSyncMode == WebDavSyncMode.MANUAL_ONLY
+
+    val syncPolicyShortLabel: String
+        get() = when (effectiveSyncMode) {
+            WebDavSyncMode.INTERVAL -> "每 ${safeSyncIntervalMinutes} 分鐘推送"
+            WebDavSyncMode.MANUAL_ONLY -> "僅手動同步"
+            WebDavSyncMode.REALTIME -> "即時自動同步"
+        }
+
+    companion object {
+        const val MIN_SYNC_INTERVAL_MINUTES = 1
+        const val MAX_SYNC_INTERVAL_MINUTES = 180
+        const val DEFAULT_SYNC_INTERVAL_MINUTES = 10
+        val PRESET_INTERVAL_MINUTES: List<Int> = listOf(5, 10, 15, 30, 60)
+    }
 }
 
 @Serializable

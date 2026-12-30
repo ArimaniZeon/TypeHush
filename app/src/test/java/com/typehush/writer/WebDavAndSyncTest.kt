@@ -497,4 +497,82 @@ class WebDavAndSyncTest {
             browserServer.shutdown()
         }
     }
+
+    @Test
+    fun `webdav sync policy supports interval batch push, manual only, and legacy config migration`() {
+        // Legacy configs without explicit syncMode migrate cleanly from autoSyncEnabled
+        val legacyAuto = WebDavConfig(enabled = true, autoSyncEnabled = true, syncMode = null)
+        assertEquals(com.typehush.writer.data.model.WebDavSyncMode.REALTIME, legacyAuto.effectiveSyncMode)
+        assertTrue(legacyAuto.allowsAutomaticStartupSync)
+        assertTrue(legacyAuto.allowsRealtimeAutoSync)
+        assertTrue(!legacyAuto.allowsIntervalAutoSync)
+
+        val legacyManual = WebDavConfig(enabled = true, autoSyncEnabled = false, syncMode = null)
+        assertEquals(com.typehush.writer.data.model.WebDavSyncMode.MANUAL_ONLY, legacyManual.effectiveSyncMode)
+        assertTrue(legacyManual.isManualSyncOnly)
+        assertTrue(!legacyManual.allowsAutomaticStartupSync)
+        assertTrue(!legacyManual.allowsRealtimeAutoSync)
+        assertTrue(!legacyManual.allowsIntervalAutoSync)
+
+        // Option A: Interval batch push (no startup sync, no 5s realtime sync, clamped interval)
+        val intervalLow = WebDavConfig(
+            enabled = true,
+            syncMode = com.typehush.writer.data.model.WebDavSyncMode.INTERVAL,
+            syncIntervalMinutes = 0
+        )
+        assertEquals(1, intervalLow.safeSyncIntervalMinutes)
+        assertEquals(60_000L, intervalLow.syncIntervalMillis)
+        assertTrue(intervalLow.allowsIntervalAutoSync)
+        assertTrue(!intervalLow.allowsAutomaticStartupSync)
+        assertTrue(!intervalLow.allowsRealtimeAutoSync)
+
+        val intervalHigh = WebDavConfig(
+            enabled = true,
+            syncMode = com.typehush.writer.data.model.WebDavSyncMode.INTERVAL,
+            syncIntervalMinutes = 999
+        )
+        assertEquals(WebDavConfig.MAX_SYNC_INTERVAL_MINUTES, intervalHigh.safeSyncIntervalMinutes)
+
+        // Option B: Manual only
+        val manual = WebDavConfig(
+            enabled = true,
+            syncMode = com.typehush.writer.data.model.WebDavSyncMode.MANUAL_ONLY
+        )
+        assertTrue(manual.isManualSyncOnly)
+        assertTrue(!manual.allowsAutomaticStartupSync)
+        assertTrue(!manual.allowsIntervalAutoSync)
+        assertTrue(!manual.allowsRealtimeAutoSync)
+    }
+
+    @Test
+    fun `atomic local saves survive restart and track pending uploads until manual sync`() = runTest {
+        val engine = WebDavSyncEngine(localRepo, WebDavClient())
+        val config = testConfig()
+
+        // 1. Create and sync a chapter once
+        localRepo.writeFileBlocking("ch1.md", "第一章初稿")
+        assertEquals(listOf("ch1.md"), localRepo.listPendingUploadPaths())
+
+        val initialSync = engine.syncAll(config)
+        assertEquals(1, initialSync.uploadedCount)
+        assertTrue(localRepo.listPendingUploadPaths().isEmpty())
+
+        // 2. Edit locally while cloud auto-sync is disabled/paused + create a new local chapter
+        localRepo.writeFileBlocking("ch1.md", "第一章初稿\n新增本機段落（尚未同步）")
+        localRepo.writeFileBlocking("ch2.md", "第二章本機暫存")
+
+        // 3. Simulate full app restart by instantiating a brand-new LocalNovelRepository on the same directory
+        val restartedRepo = LocalNovelRepository(tempDir)
+        assertEquals("第一章初稿\n新增本機段落（尚未同步）", restartedRepo.readFile("ch1.md"))
+        assertEquals("第二章本機暫存", restartedRepo.readFile("ch2.md"))
+        assertEquals(listOf("ch1.md", "ch2.md"), restartedRepo.listPendingUploadPaths())
+
+        // 4. Manual/interval batch sync uploads pending files and clears pending list
+        val restartedEngine = WebDavSyncEngine(restartedRepo, WebDavClient())
+        val manualSync = restartedEngine.syncAll(config)
+        assertEquals(2, manualSync.uploadedCount)
+        assertTrue(restartedRepo.listPendingUploadPaths().isEmpty())
+        assertEquals("第一章初稿\n新增本機段落（尚未同步）", remoteFiles["ch1.md"]?.first)
+        assertEquals("第二章本機暫存", remoteFiles["ch2.md"]?.first)
+    }
 }

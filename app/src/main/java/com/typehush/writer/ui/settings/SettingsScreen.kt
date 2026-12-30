@@ -3,6 +3,7 @@ package com.typehush.writer.ui.settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,6 +76,7 @@ import com.typehush.writer.data.model.OtaUpdateState
 import com.typehush.writer.data.model.ReaderTheme
 import com.typehush.writer.data.model.UpdateConfig
 import com.typehush.writer.data.model.WebDavConfig
+import com.typehush.writer.data.model.WebDavSyncMode
 import com.typehush.writer.ui.components.formatFileSize
 import com.typehush.writer.ui.theme.LocalTypeHushPalette
 import com.typehush.writer.ui.theme.toPalette
@@ -91,6 +93,7 @@ fun SettingsScreen(
     isHardwareKeyboardConnected: Boolean = false,
     detectedHardwareKeyboardName: String? = null,
     systemImeStatus: SystemImeStatus = SystemImeStatus(),
+    pendingCloudUploadCount: Int = 0,
     isTestingWebDav: Boolean,
     webDavTestResult: String?,
     isTestingAi: Boolean,
@@ -185,6 +188,7 @@ fun SettingsScreen(
 
             1 -> WebDavSettingsTab(
                 config = settings.webDav,
+                pendingCloudUploadCount = pendingCloudUploadCount,
                 isTesting = isTestingWebDav,
                 testResult = webDavTestResult,
                 onSave = onUpdateWebDav,
@@ -448,6 +452,7 @@ private fun AppearanceSettingsTab(
 @Composable
 private fun WebDavSettingsTab(
     config: WebDavConfig,
+    pendingCloudUploadCount: Int,
     isTesting: Boolean,
     testResult: String?,
     onSave: (WebDavConfig) -> Unit,
@@ -461,7 +466,8 @@ private fun WebDavSettingsTab(
     var username by remember(config) { mutableStateOf(config.username) }
     var password by remember(config) { mutableStateOf(config.password) }
     var remoteRoot by remember(config) { mutableStateOf(config.remoteRootPath) }
-    var autoSync by remember(config) { mutableStateOf(config.autoSyncEnabled) }
+    var syncMode by remember(config) { mutableStateOf(config.effectiveSyncMode) }
+    var syncIntervalMinutes by remember(config) { mutableIntStateOf(config.safeSyncIntervalMinutes) }
     var syncSpecificFolderOnly by remember(config) { mutableStateOf(config.syncSpecificFolderOnly) }
     var passwordVisible by remember { mutableStateOf(false) }
 
@@ -483,8 +489,13 @@ private fun WebDavSettingsTab(
         username = sanitizeInput(username),
         password = sanitizeInput(password),
         remoteRootPath = normalizedRemotePath(remoteRoot, syncSpecificFolderOnly),
-        autoSyncEnabled = autoSync,
-        syncSpecificFolderOnly = syncSpecificFolderOnly
+        autoSyncEnabled = syncMode != WebDavSyncMode.MANUAL_ONLY,
+        syncSpecificFolderOnly = syncSpecificFolderOnly,
+        syncMode = syncMode,
+        syncIntervalMinutes = syncIntervalMinutes.coerceIn(
+            WebDavConfig.MIN_SYNC_INTERVAL_MINUTES,
+            WebDavConfig.MAX_SYNC_INTERVAL_MINUTES
+        )
     )
 
     val cleanedFolder = sanitizeInput(remoteRoot).trim('/')
@@ -647,12 +658,137 @@ private fun WebDavSettingsTab(
 
         HorizontalDivider(color = palette.divider)
 
-        ToggleRow(
-            title = "編輯停止後自動同步",
-            subtitle = "本地自動保存後約 5 秒於背景同步至指定雲端資料夾（離線優先，失敗不影響本地手稿）",
-            checked = autoSync,
-            onCheckedChange = { autoSync = it }
-        )
+        SectionLabel("雲端同步策略（省流量與本機暫存）")
+
+        WebDavSyncMode.entries.forEach { mode ->
+            val isSelected = syncMode == mode
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (isSelected) palette.accentSoft else palette.surfaceElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = if (isSelected) 1.5.dp else 0.8.dp,
+                        color = if (isSelected) palette.accent else palette.divider,
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .clickable { syncMode = mode }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(18.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = "已選擇",
+                                tint = palette.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .border(1.5.dp, palette.inkSecondary.copy(alpha = 0.5f), CircleShape)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = mode.displayName,
+                            color = palette.inkPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = mode.description,
+                            color = palette.inkSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        if (syncMode == WebDavSyncMode.INTERVAL) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = palette.surfaceElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.8.dp, palette.divider, RoundedCornerShape(10.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "定時推送間隔：每 $syncIntervalMinutes 分鐘推送一次",
+                        color = palette.inkPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        WebDavConfig.PRESET_INTERVAL_MINUTES.forEach { preset ->
+                            FilterChip(
+                                selected = syncIntervalMinutes == preset,
+                                onClick = { syncIntervalMinutes = preset },
+                                label = { Text("${preset}分", fontSize = 12.sp, maxLines = 1) }
+                            )
+                        }
+                    }
+                    Slider(
+                        value = syncIntervalMinutes.toFloat().coerceIn(1f, 120f),
+                        onValueChange = { syncIntervalMinutes = it.roundToInt().coerceIn(1, 120) },
+                        valueRange = 1f..120f
+                    )
+                    Text(
+                        text = "僅在該時段內有本地編輯修改時才會批次上傳異動檔案；若未編輯則完全不發起 WebDAV 連線。",
+                        color = palette.inkSecondary,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = palette.surfaceElevated,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.8.dp, palette.divider, RoundedCornerShape(10.dp))
+        ) {
+            val pendingSuffix = if (pendingCloudUploadCount > 0) {
+                "\n目前本機有 $pendingCloudUploadCount 份已安全保存的檔案等待推送至雲端。"
+            } else {
+                ""
+            }
+            Text(
+                text = "✓ 本機密集保存始終開啟：無論選擇哪種雲端同步策略，每次編輯停筆約 0.75 秒及切換背景時都會以原子寫入安全保存在本機，下次重啟直接讀取最新進度，不會遺失任何稿件。$pendingSuffix",
+                color = palette.inkSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(11.dp)
+            )
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -691,13 +827,14 @@ private fun WebDavSettingsTab(
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {
+                val pendingTag = if (pendingCloudUploadCount > 0) "（$pendingCloudUploadCount 份待上傳）" else ""
                 Text(
                     if (missingRequiredFolder) {
                         "請先指定雲端資料夾再執行同步"
                     } else if (cleanedFolder.isNotEmpty()) {
-                        "立即與 /$cleanedFolder 雙向同步"
+                        "立即與 /$cleanedFolder 雙向同步$pendingTag"
                     } else {
-                        "立即執行雙向全量同步"
+                        "立即執行雙向全量同步$pendingTag"
                     }
                 )
             }

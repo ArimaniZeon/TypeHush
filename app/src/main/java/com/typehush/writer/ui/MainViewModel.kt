@@ -19,6 +19,7 @@ import com.typehush.writer.data.model.LibrarySearchResult
 import com.typehush.writer.data.model.NovelNode
 import com.typehush.writer.data.model.OtaUpdateState
 import com.typehush.writer.data.model.SyncConflict
+import com.typehush.writer.data.model.SyncState
 import com.typehush.writer.data.model.UpdateCheckResult
 import com.typehush.writer.data.model.UpdateConfig
 import com.typehush.writer.data.model.WebDavConfig
@@ -45,6 +46,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
@@ -95,14 +97,29 @@ data class MainUiState(
             return textFieldValue.text.substring(start, end)
         }
 
+    val pendingCloudUploadCount: Int
+        get() = countPendingUploads(tree)
+
     val topSyncIndicator: TopSyncIndicator
         get() = when {
             !settings.webDav.enabled -> TopSyncIndicator.DISABLED
             isSyncing -> TopSyncIndicator.SYNCING
             conflicts.isNotEmpty() -> TopSyncIndicator.CONFLICT
-            hasUnsavedChanges -> TopSyncIndicator.UNSAVED
+            hasUnsavedChanges || pendingCloudUploadCount > 0 -> TopSyncIndicator.UNSAVED
             else -> TopSyncIndicator.SYNCED
         }
+
+    private fun countPendingUploads(nodes: List<NovelNode>): Int {
+        var total = 0
+        for (node in nodes) {
+            if (node.isDirectory) {
+                total += countPendingUploads(node.children)
+            } else if (node.syncState == SyncState.LOCAL_MODIFIED || node.syncState == SyncState.LOCAL_ONLY) {
+                total++
+            }
+        }
+        return total
+    }
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -121,6 +138,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var autoSaveJob: Job? = null
     private var autoSyncJob: Job? = null
+    private var periodicSyncJob: Job? = null
+    private var activePeriodicScheduleKey: String? = null
     private var undoRecordJob: Job? = null
     private var aiJob: Job? = null
     private var bannerJob: Job? = null
@@ -136,6 +155,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepo.settingsFlow.collect { loaded ->
                 _uiState.update { it.copy(settings = loaded) }
+                reconcileWebDavSyncScheduler(loaded.webDav)
             }
         }
         viewModelScope.launch {
@@ -155,7 +175,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (targetPath != null) {
             openFile(targetPath)
         }
-        if (settings.webDav.autoSyncEnabled && syncEngine.validateSyncScope(settings.webDav) == null) {
+        reconcileWebDavSyncScheduler(settings.webDav)
+        // Only run automatic startup sync in REALTIME mode; INTERVAL and MANUAL_ONLY modes
+        // preserve WebDAV quota and immediately load local edits from disk without network traffic.
+        if (settings.webDav.allowsAutomaticStartupSync && syncEngine.validateSyncScope(settings.webDav) == null) {
             syncAllWebDav(silent = true)
         }
         if (settings.update.autoCheckOnStartup) {
@@ -251,6 +274,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun scheduleAutoSaveAndSync() {
+        // Always perform dense local persistence (~750ms debounce) regardless of cloud sync mode
         autoSaveJob?.cancel()
         autoSaveJob = viewModelScope.launch {
             delay(750)
@@ -258,11 +282,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val webDav = _uiState.value.settings.webDav
-        if (webDav.autoSyncEnabled && syncEngine.validateSyncScope(webDav) == null) {
+        when {
+            webDav.allowsRealtimeAutoSync && syncEngine.validateSyncScope(webDav) == null -> {
+                autoSyncJob?.cancel()
+                autoSyncJob = viewModelScope.launch {
+                    delay(5000)
+                    syncActiveFileToWebDav()
+                }
+            }
+            webDav.allowsIntervalAutoSync -> {
+                autoSyncJob?.cancel()
+                reconcileWebDavSyncScheduler(webDav)
+            }
+            else -> {
+                // MANUAL_ONLY or disabled: never trigger automatic cloud sync
+                autoSyncJob?.cancel()
+            }
+        }
+    }
+
+    private fun reconcileWebDavSyncScheduler(config: WebDavConfig) {
+        if (!config.allowsRealtimeAutoSync) {
             autoSyncJob?.cancel()
-            autoSyncJob = viewModelScope.launch {
-                delay(5000)
-                syncActiveFileToWebDav()
+        }
+        if (!config.allowsIntervalAutoSync || syncEngine.validateSyncScope(config) != null) {
+            periodicSyncJob?.cancel()
+            periodicSyncJob = null
+            activePeriodicScheduleKey = null
+            return
+        }
+
+        val scheduleKey = listOf(
+            config.enabled,
+            config.effectiveSyncMode.name,
+            config.safeSyncIntervalMinutes,
+            config.serverUrl,
+            config.remoteRootPath,
+            config.syncSpecificFolderOnly
+        ).joinToString("|")
+
+        if (periodicSyncJob?.isActive == true && activePeriodicScheduleKey == scheduleKey) {
+            return
+        }
+
+        periodicSyncJob?.cancel()
+        activePeriodicScheduleKey = scheduleKey
+        periodicSyncJob = viewModelScope.launch {
+            while (isActive) {
+                delay(config.syncIntervalMillis)
+                val latestConfig = _uiState.value.settings.webDav
+                if (!latestConfig.allowsIntervalAutoSync || syncEngine.validateSyncScope(latestConfig) != null) {
+                    break
+                }
+                flushSaveNow()
+                val pendingPaths = localRepo.listPendingUploadPaths()
+                if (pendingPaths.isNotEmpty() && !_uiState.value.isSyncing) {
+                    pushPendingFilesToWebDav(latestConfig, pendingPaths)
+                }
             }
         }
     }
@@ -279,6 +355,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 hasUnsavedChanges = false
             )
         }
+    }
+
+    /**
+     * Immediately flushes any pending local edits to disk synchronously when the app moves
+     * to the background or exits, guaranteeing zero data loss across restarts even when
+     * cloud auto-sync is disabled or delayed.
+     */
+    fun flushLocalSaveImmediately() {
+        autoSaveJob?.cancel()
+        val state = _uiState.value
+        val path = state.activeFilePath ?: return
+        if (!state.hasUnsavedChanges) return
+        runCatching {
+            localRepo.writeFileBlocking(path, state.textFieldValue.text)
+            _uiState.update { it.copy(hasUnsavedChanges = false) }
+        }
+    }
+
+    override fun onCleared() {
+        flushLocalSaveImmediately()
+        super.onCleared()
     }
 
     fun handleToolbarAction(action: QuickToolbarAction) {
@@ -445,7 +542,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 localRepo.deleteNode(relativePath)
                 val webDav = _uiState.value.settings.webDav
-                if (syncEngine.validateSyncScope(webDav) == null) {
+                if (webDav.allowsRealtimeAutoSync && syncEngine.validateSyncScope(webDav) == null) {
                     runCatching { webDavClient.deleteResource(webDav, relativePath) }
                 }
                 val tree = localRepo.loadTree()
@@ -542,7 +639,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val path = state.activeFilePath ?: return
         val config = state.settings.webDav
-        if (syncEngine.validateSyncScope(config) != null || state.isSyncing) return
+        if (!config.allowsRealtimeAutoSync || syncEngine.validateSyncScope(config) != null || state.isSyncing) return
 
         viewModelScope.launch {
             flushSaveNow()
@@ -563,6 +660,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(isSyncing = false) }
                 showTransientStatus("自動同步失敗：${err.message}")
             }
+        }
+    }
+
+    /**
+     * Low-traffic batch push for INTERVAL mode: uploads ONLY files that have local modifications
+     * or are local-only, avoiding full-drive recursive PROPFIND directory scans.
+     */
+    private suspend fun pushPendingFilesToWebDav(config: WebDavConfig, pendingPaths: List<String>) {
+        if (pendingPaths.isEmpty() || _uiState.value.isSyncing) return
+        _uiState.update { it.copy(isSyncing = true) }
+        var uploadedCount = 0
+        val newConflicts = mutableListOf<SyncConflict>()
+        var firstError: String? = null
+
+        for (path in pendingPaths) {
+            if (!localRepo.fileExists(path)) continue
+            val result = syncEngine.syncSingleFile(config, path)
+            result.onSuccess { conflict ->
+                if (conflict != null) {
+                    newConflicts.add(conflict)
+                } else {
+                    uploadedCount++
+                }
+            }.onFailure { err ->
+                if (firstError == null) {
+                    firstError = err.message ?: "未知錯誤"
+                }
+            }
+        }
+
+        val tree = localRepo.loadTree()
+        val stamp = timeFormatter.format(Date())
+        _uiState.update { state ->
+            state.copy(
+                tree = tree,
+                isSyncing = false,
+                lastSyncLabel = if (uploadedCount > 0) stamp else state.lastSyncLabel,
+                conflicts = (state.conflicts + newConflicts).distinctBy { it.relativePath }
+            )
+        }
+        when {
+            firstError != null -> showTransientStatus("定時推送失敗：$firstError")
+            newConflicts.isNotEmpty() -> showTransientStatus("定時推送發現 ${newConflicts.size} 個衝突，請處理")
+            uploadedCount > 0 -> showTransientStatus("定時推送完成：已上傳 $uploadedCount 份變更")
         }
     }
 
@@ -751,9 +892,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateWebDavConfig(config: WebDavConfig) {
         _uiState.update { it.copy(settings = it.settings.copy(webDav = config)) }
+        reconcileWebDavSyncScheduler(config)
         viewModelScope.launch {
             settingsRepo.updateSettings { it.copy(webDav = config) }
-            showTransientStatus("WebDAV 設定已儲存")
+            showTransientStatus("WebDAV 設定已儲存（${config.syncPolicyShortLabel}）")
         }
     }
 

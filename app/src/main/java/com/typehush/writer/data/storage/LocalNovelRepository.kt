@@ -211,6 +211,12 @@ class LocalNovelRepository(
         result
     }
 
+    suspend fun listPendingUploadPaths(): List<String> = withContext(Dispatchers.IO) {
+        listAllMarkdownFiles()
+            .filter { it.syncState == SyncState.LOCAL_MODIFIED || it.syncState == SyncState.LOCAL_ONLY }
+            .map { it.relativePath }
+    }
+
     suspend fun readFile(relativePath: String): String = withContext(Dispatchers.IO) {
         val file = resolveSafeFile(relativePath)
         if (!file.exists() || !file.isFile) return@withContext ""
@@ -218,10 +224,34 @@ class LocalNovelRepository(
     }
 
     suspend fun writeFile(relativePath: String, content: String): Long = withContext(Dispatchers.IO) {
+        writeFileBlocking(relativePath, content)
+    }
+
+    /**
+     * Crash-safe atomic local disk write (temp file + rename fallback) so dense local auto-saves
+     * and Activity onPause/onCleared flushes never lose or truncate edits on unexpected restart.
+     */
+    fun writeFileBlocking(relativePath: String, content: String): Long {
         val file = resolveSafeFile(relativePath)
-        file.parentFile?.mkdirs()
-        file.writeText(content, Charsets.UTF_8)
-        file.lastModified()
+        val parent = file.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val tempFile = File(parent ?: rootDir, ".${file.name}.tmp")
+        return try {
+            tempFile.writeText(content, Charsets.UTF_8)
+            if (tempFile.renameTo(file)) {
+                file.lastModified()
+            } else {
+                file.writeText(content, Charsets.UTF_8)
+                tempFile.delete()
+                file.lastModified()
+            }
+        } catch (_: Exception) {
+            runCatching { tempFile.delete() }
+            file.writeText(content, Charsets.UTF_8)
+            file.lastModified()
+        }
     }
 
     suspend fun createChapter(folderRelativePath: String?, title: String): String = withContext(Dispatchers.IO) {

@@ -129,6 +129,11 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshInstallPermissionState()
     }
 
+    override fun onPause() {
+        viewModel.flushLocalSaveImmediately()
+        super.onPause()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
@@ -143,6 +148,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        viewModel.flushLocalSaveImmediately()
         imeSettingsObserver?.let {
             runCatching { contentResolver.unregisterContentObserver(it) }
         }
@@ -228,6 +234,7 @@ private fun TypeHushApp(
             isHardwareKeyboardConnected = hardwareKeyboardStatus.isConnected,
             detectedHardwareKeyboardName = hardwareKeyboardStatus.detectedDeviceName,
             systemImeStatus = systemImeStatus,
+            pendingCloudUploadCount = state.pendingCloudUploadCount,
             isTestingWebDav = state.isTestingWebDav,
             webDavTestResult = state.webDavTestResult,
             isTestingAi = state.isTestingAi,
@@ -267,6 +274,8 @@ private fun TypeHushApp(
                     tree = state.tree,
                     activeFilePath = state.activeFilePath,
                     webDavEnabled = state.settings.webDav.enabled,
+                    syncPolicyLabel = state.settings.webDav.syncPolicyShortLabel,
+                    pendingUploadCount = state.pendingCloudUploadCount,
                     isSyncing = state.isSyncing,
                     lastSyncLabel = state.lastSyncLabel,
                     searchQuery = state.librarySearchQuery,
