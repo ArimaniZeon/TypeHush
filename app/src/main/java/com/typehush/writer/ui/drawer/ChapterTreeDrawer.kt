@@ -50,7 +50,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -80,6 +79,7 @@ private data class FlattenedTreeItem(
 fun ChapterTreeDrawer(
     tree: List<NovelNode>,
     activeFilePath: String?,
+    collapsedFolderPaths: Set<String> = emptySet(),
     webDavEnabled: Boolean,
     syncPolicyLabel: String = "",
     pendingUploadCount: Int = 0,
@@ -91,6 +91,7 @@ fun ChapterTreeDrawer(
     onSearchQueryChange: (String) -> Unit,
     onSelectSearchMatch: (relativePath: String, matchStart: Int?, matchEnd: Int?) -> Unit,
     onSelectFile: (String) -> Unit,
+    onToggleFolderCollapsed: (String) -> Unit = {},
     onCreateChapter: (folderPath: String?, title: String) -> Unit,
     onCreateFolder: (parentPath: String?, name: String) -> Unit,
     onRenameNode: (relativePath: String, newName: String) -> Unit,
@@ -99,7 +100,6 @@ fun ChapterTreeDrawer(
     onOpenSettings: () -> Unit
 ) {
     val palette = LocalTypeHushPalette.current
-    val expandedFolders = remember { mutableStateMapOf<String, Boolean>() }
 
     var showNewChapterDialogFor by remember { mutableStateOf<String?>(null) }
     var isNewChapterRoot by remember { mutableStateOf(false) }
@@ -108,13 +108,13 @@ fun ChapterTreeDrawer(
     var renameTarget by remember { mutableStateOf<NovelNode?>(null) }
     var deleteTarget by remember { mutableStateOf<NovelNode?>(null) }
 
-    val flattened = remember(tree, expandedFolders.toMap()) {
+    val flattened = remember(tree, collapsedFolderPaths) {
         val list = mutableListOf<FlattenedTreeItem>()
         fun walk(nodes: List<NovelNode>, depth: Int) {
             for (node in nodes) {
                 list.add(FlattenedTreeItem(node, depth))
                 if (node.isDirectory) {
-                    val expanded = expandedFolders[node.relativePath] ?: true
+                    val expanded = node.relativePath !in collapsedFolderPaths
                     if (expanded) {
                         walk(node.children, depth + 1)
                     }
@@ -350,11 +350,10 @@ fun ChapterTreeDrawer(
                             node = item.node,
                             depth = item.depth,
                             isSelected = !item.node.isDirectory && item.node.relativePath == activeFilePath,
-                            isExpanded = expandedFolders[item.node.relativePath] ?: true,
+                            isExpanded = item.node.relativePath !in collapsedFolderPaths,
                             onClick = {
                                 if (item.node.isDirectory) {
-                                    val cur = expandedFolders[item.node.relativePath] ?: true
-                                    expandedFolders[item.node.relativePath] = !cur
+                                    onToggleFolderCollapsed(item.node.relativePath)
                                 } else {
                                     onSelectFile(item.node.relativePath)
                                 }

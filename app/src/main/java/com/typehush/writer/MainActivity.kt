@@ -273,6 +273,7 @@ private fun TypeHushApp(
                 ChapterTreeDrawer(
                     tree = state.tree,
                     activeFilePath = state.activeFilePath,
+                    collapsedFolderPaths = state.settings.collapsedFolderPaths,
                     webDavEnabled = state.settings.webDav.enabled,
                     syncPolicyLabel = state.settings.webDav.syncPolicyShortLabel,
                     pendingUploadCount = state.pendingCloudUploadCount,
@@ -290,6 +291,7 @@ private fun TypeHushApp(
                         viewModel.openFile(path)
                         scope.launch { drawerState.close() }
                     },
+                    onToggleFolderCollapsed = viewModel::toggleFolderCollapsed,
                     onCreateChapter = { folder, title ->
                         viewModel.createChapter(folder, title)
                         scope.launch { drawerState.close() }

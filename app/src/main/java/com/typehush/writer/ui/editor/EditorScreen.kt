@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,11 +29,15 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudSync
@@ -40,7 +45,10 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -61,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,35 +78,47 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.typehush.writer.data.input.ImeLanguageHelper
 import com.typehush.writer.data.input.SystemImeStatus
 import com.typehush.writer.data.model.EditorSettings
 import com.typehush.writer.domain.CandidatePaginationState
 import com.typehush.writer.domain.CjkCandidateKeyAction
 import com.typehush.writer.domain.EditorHardwareShortcut
 import com.typehush.writer.domain.FocusModeCalculator
-import com.typehush.writer.domain.InputLanguagePreset
+import com.typehush.writer.domain.InDocumentSearchHelper
 import com.typehush.writer.domain.NovelTextStats
 import com.typehush.writer.ui.theme.LocalTypeHushPalette
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 enum class TopSyncIndicator {
     DISABLED,
@@ -140,18 +161,24 @@ fun EditorScreen(
 ) {
     val palette = LocalTypeHushPalette.current
     val density = LocalDensity.current
+    val coroutineScope = rememberCoroutineScope()
     val realKeyboardController = LocalSoftwareKeyboardController.current
     val scrollState = rememberScrollState()
+    val searchFocusRequester = remember { FocusRequester() }
 
     var showCreateFirstChapterDialog by remember { mutableStateOf(false) }
     var viewportHeightPx by remember { mutableIntStateOf(0) }
     var editorLineMetrics by remember { mutableStateOf<EditorLineMetrics?>(null) }
     var candidateState by remember { mutableStateOf(CandidatePaginationState()) }
     var forceShowToolbarWithHwKeyboard by remember { mutableStateOf(false) }
-    var activeInputLanguage by remember { mutableStateOf(InputLanguagePreset.AUTO) }
-    var languageSwitchGeneration by remember { mutableIntStateOf(0) }
-    var languageFeedbackMessage by remember { mutableStateOf<String?>(null) }
     var sawFullVirtualKeyboardWithHardware by remember { mutableStateOf(false) }
+
+    // In-document search state (strictly scoped to the currently open editing document)
+    var isDocumentSearchOpen by remember { mutableStateOf(false) }
+    var documentSearchQuery by remember { mutableStateOf("") }
+    var activeSearchMatchIndex by remember { mutableIntStateOf(-1) }
+    var editTextRef by remember { mutableStateOf<NovelEditText?>(null) }
+    var editorFocusRequestToken by remember { mutableIntStateOf(0) }
 
     val isFocusModeActive = hasActiveFile && !isPreviewMode && editorSettings.focusModeEnabled
     val isComposingCjk = textFieldValue.composition != null
@@ -161,17 +188,25 @@ fun EditorScreen(
     val imeHeightDp = with(density) { imeBottomPx.toDp() }
     val isFullVirtualKeyboardVisible = imeHeightDp > 140.dp
 
-    fun switchInputLanguage(target: InputLanguagePreset) {
-        activeInputLanguage = target
-        languageSwitchGeneration += 1
-        languageFeedbackMessage = "已切換：${target.displayName}"
+    val documentSearchMatches = remember(isDocumentSearchOpen, hasActiveFile, textFieldValue.text, documentSearchQuery) {
+        if (isDocumentSearchOpen && hasActiveFile && documentSearchQuery.isNotEmpty()) {
+            InDocumentSearchHelper.findMatches(textFieldValue.text, documentSearchQuery)
+        } else {
+            emptyList()
+        }
     }
 
-    // Briefly clear feedback label after a language switch
-    LaunchedEffect(languageFeedbackMessage) {
-        if (languageFeedbackMessage != null) {
-            delay(2200)
-            languageFeedbackMessage = null
+    LaunchedEffect(hasActiveFile) {
+        if (!hasActiveFile) {
+            isDocumentSearchOpen = false
+            documentSearchQuery = ""
+            activeSearchMatchIndex = -1
+        }
+    }
+
+    LaunchedEffect(isDocumentSearchOpen) {
+        if (isDocumentSearchOpen) {
+            runCatching { searchFocusRequester.requestFocus() }
         }
     }
 
@@ -232,6 +267,53 @@ fun EditorScreen(
         }
     }
 
+    fun scrollToDocumentOffset(offset: Int) {
+        val lineTop = editTextRef?.getLineTopForOffset(offset) ?: return
+        val viewport = viewportHeightPx.toFloat()
+        val anchorRatio = if (isFocusModeActive) 0.5f else 0.33f
+        val targetY = (topSpacerPx + lineTop - viewport * anchorRatio)
+            .toInt()
+            .coerceIn(0, scrollState.maxValue)
+        coroutineScope.launch {
+            scrollState.animateScrollTo(targetY)
+        }
+    }
+
+    fun jumpToSearchMatch(index: Int) {
+        val match = documentSearchMatches.getOrNull(index) ?: return
+        activeSearchMatchIndex = index
+        onValueChange(
+            textFieldValue.copy(
+                selection = TextRange(match.start, match.end)
+            )
+        )
+        scrollToDocumentOffset(match.start)
+    }
+
+    fun openDocumentSearch() {
+        if (!hasActiveFile) return
+        if (isPreviewMode) {
+            onTogglePreview()
+        }
+        isDocumentSearchOpen = true
+    }
+
+    fun closeDocumentSearch() {
+        isDocumentSearchOpen = false
+        activeSearchMatchIndex = -1
+        editorFocusRequestToken += 1
+    }
+
+    // Keep activeSearchMatchIndex aligned when query or document content changes
+    LaunchedEffect(isDocumentSearchOpen, documentSearchQuery, documentSearchMatches) {
+        if (!isDocumentSearchOpen || documentSearchMatches.isEmpty()) {
+            activeSearchMatchIndex = -1
+        } else if (activeSearchMatchIndex !in documentSearchMatches.indices) {
+            activeSearchMatchIndex = 0
+            scrollToDocumentOffset(documentSearchMatches[0].start)
+        }
+    }
+
     fun insertCandidateSymbol(symbol: String) {
         when (symbol) {
             "「」" -> onToolbarAction(QuickToolbarAction.InsertPair("「", "」"))
@@ -243,9 +325,12 @@ fun EditorScreen(
         }
     }
 
+    // Belt-and-suspenders onKeyEvent { false } guarantees Compose 1.7 FocusOwnerImpl always
+    // dispatches hardware keyboard KeyEvents to the focused AndroidView (NovelEditText).
     Column(
         modifier = modifier
             .fillMaxSize()
+            .onKeyEvent { false }
             .background(palette.canvasBackground)
             .then(if (isFullscreen) Modifier else Modifier.statusBarsPadding())
             .imePadding()
@@ -264,11 +349,15 @@ fun EditorScreen(
                         .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onOpenDrawer) {
+                    IconButton(
+                        onClick = onOpenDrawer,
+                        modifier = Modifier.size(40.dp)
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Menu,
                             contentDescription = "章節目錄",
-                            tint = palette.inkPrimary
+                            tint = palette.inkPrimary,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
 
@@ -302,81 +391,159 @@ fun EditorScreen(
                     }
 
                     // WebDAV sync status trigger
-                    IconButton(onClick = onTriggerSync) {
+                    IconButton(
+                        onClick = onTriggerSync,
+                        modifier = Modifier.size(36.dp)
+                    ) {
                         when (syncIndicator) {
                             TopSyncIndicator.SYNCING -> CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(17.dp),
                                 strokeWidth = 2.dp,
                                 color = palette.accent
                             )
                             TopSyncIndicator.CONFLICT -> Icon(
                                 imageVector = Icons.Rounded.WarningAmber,
                                 contentDescription = "同步衝突",
-                                tint = palette.accent
+                                tint = palette.accent,
+                                modifier = Modifier.size(20.dp)
                             )
                             TopSyncIndicator.SYNCED -> Icon(
                                 imageVector = Icons.Rounded.CloudDone,
                                 contentDescription = "已同步",
-                                tint = palette.inkSecondary
+                                tint = palette.inkSecondary,
+                                modifier = Modifier.size(20.dp)
                             )
                             TopSyncIndicator.UNSAVED -> Icon(
                                 imageVector = Icons.Rounded.CloudSync,
                                 contentDescription = "待同步",
-                                tint = palette.accent
+                                tint = palette.accent,
+                                modifier = Modifier.size(20.dp)
                             )
                             TopSyncIndicator.DISABLED -> Icon(
                                 imageVector = Icons.Rounded.CloudOff,
                                 contentDescription = "未啟用 WebDAV",
-                                tint = palette.inkSecondary.copy(alpha = 0.5f)
+                                tint = palette.inkSecondary.copy(alpha = 0.5f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    // In-document search toggle (searches ONLY the currently open editing document)
+                    if (hasActiveFile) {
+                        IconButton(
+                            onClick = {
+                                if (isDocumentSearchOpen) closeDocumentSearch() else openDocumentSearch()
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "搜尋目前文件",
+                                tint = if (isDocumentSearchOpen) palette.accent else palette.inkPrimary,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
 
                     // Focus Mode toggle (forced center line + 3-line sharp band + outer blur)
                     if (hasActiveFile && !isPreviewMode) {
-                        IconButton(onClick = onToggleFocusMode) {
+                        IconButton(
+                            onClick = onToggleFocusMode,
+                            modifier = Modifier.size(36.dp)
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.CenterFocusStrong,
                                 contentDescription = if (editorSettings.focusModeEnabled) "關閉專注模式" else "開啟專注模式",
-                                tint = if (editorSettings.focusModeEnabled) palette.accent else palette.inkPrimary
+                                tint = if (editorSettings.focusModeEnabled) palette.accent else palette.inkPrimary,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
 
-                    IconButton(onClick = onTogglePreview) {
+                    IconButton(
+                        onClick = onTogglePreview,
+                        modifier = Modifier.size(36.dp)
+                    ) {
                         Icon(
                             imageVector = if (isPreviewMode) Icons.Rounded.Edit else Icons.Rounded.Visibility,
                             contentDescription = if (isPreviewMode) "返回編輯" else "Markdown 預覽",
-                            tint = if (isPreviewMode) palette.accent else palette.inkPrimary
+                            tint = if (isPreviewMode) palette.accent else palette.inkPrimary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
-                    IconButton(onClick = onOpenAiAssistant) {
+                    IconButton(
+                        onClick = onOpenAiAssistant,
+                        modifier = Modifier.size(36.dp)
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.AutoAwesome,
                             contentDescription = "AI 寫作助手",
-                            tint = palette.accent
+                            tint = palette.accent,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
-                    IconButton(onClick = onToggleFullscreen) {
+                    IconButton(
+                        onClick = onToggleFullscreen,
+                        modifier = Modifier.size(36.dp)
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Fullscreen,
                             contentDescription = "進入全屏模式",
-                            tint = palette.inkPrimary
+                            tint = palette.inkPrimary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
-                    IconButton(onClick = onOpenSettings) {
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.size(36.dp)
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
                             contentDescription = "設定",
-                            tint = palette.inkSecondary
+                            tint = palette.inkSecondary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
                 HorizontalDivider(color = palette.divider, thickness = 0.6.dp)
             }
+        }
+
+        // In-Document Search Bar (scoped strictly to the currently open document)
+        AnimatedVisibility(
+            visible = hasActiveFile && isDocumentSearchOpen,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut()
+        ) {
+            DocumentSearchBar(
+                query = documentSearchQuery,
+                matchCount = documentSearchMatches.size,
+                activeMatchIndex = activeSearchMatchIndex,
+                focusRequester = searchFocusRequester,
+                onQueryChange = { newQuery ->
+                    documentSearchQuery = newQuery
+                    activeSearchMatchIndex = -1
+                },
+                onPreviousMatch = {
+                    val prev = InDocumentSearchHelper.previousMatchIndex(
+                        activeSearchMatchIndex,
+                        documentSearchMatches.size
+                    )
+                    if (prev >= 0) jumpToSearchMatch(prev)
+                },
+                onNextMatch = {
+                    val next = InDocumentSearchHelper.nextMatchIndex(
+                        activeSearchMatchIndex,
+                        documentSearchMatches.size
+                    )
+                    if (next >= 0) jumpToSearchMatch(next)
+                },
+                onClose = { closeDocumentSearch() },
+                modifier = if (isFullscreen) Modifier.statusBarsPadding() else Modifier
+            )
         }
 
         // Main Distraction-Free Writing / Preview Canvas (or clean empty workspace state)
@@ -573,8 +740,9 @@ fun EditorScreen(
                             suppressVirtualKeyboard = shouldSuppressVirtualKeyboard,
                             isFocusModeActive = isFocusModeActive,
                             isSymbolCandidateBarActive = candidateState.isActive,
-                            activeInputLanguage = activeInputLanguage,
-                            languageSwitchGeneration = languageSwitchGeneration,
+                            searchMatches = documentSearchMatches,
+                            activeSearchMatchIndex = activeSearchMatchIndex,
+                            focusRequestToken = editorFocusRequestToken,
                             onValueChange = onValueChange,
                             onLineMetricsChanged = { editorLineMetrics = it },
                             onSymbolCandidateKeyAction = { action ->
@@ -609,15 +777,8 @@ fun EditorScreen(
                             },
                             onHardwareShortcut = { shortcut ->
                                 when (shortcut) {
-                                    EditorHardwareShortcut.CycleInputLanguage -> {
-                                        val next = activeInputLanguage.nextCyclePreset(
-                                            detectedSystemLocaleTag = systemImeStatus.currentLocaleTag
-                                        )
-                                        switchInputLanguage(next)
-                                        true
-                                    }
-                                    is EditorHardwareShortcut.SelectInputLanguage -> {
-                                        switchInputLanguage(shortcut.preset)
+                                    EditorHardwareShortcut.ToggleDocumentSearch -> {
+                                        if (isDocumentSearchOpen) closeDocumentSearch() else openDocumentSearch()
                                         true
                                     }
                                     EditorHardwareShortcut.OpenSystemImePicker -> {
@@ -652,12 +813,25 @@ fun EditorScreen(
                                         }
                                         true
                                     }
+                                    EditorHardwareShortcut.CycleInputLanguage,
+                                    is EditorHardwareShortcut.SelectInputLanguage -> false
                                 }
                             },
+                            onEditTextReady = { editTextRef = it },
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        Spacer(modifier = Modifier.height(bottomSpacerDp))
+                        Spacer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(bottomSpacerDp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    editTextRef?.requestFocus()
+                                }
+                        )
                     }
                 }
             }
@@ -688,6 +862,23 @@ fun EditorScreen(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
                             )
+                        }
+                        if (hasActiveFile) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        if (isDocumentSearchOpen) closeDocumentSearch() else openDocumentSearch()
+                                    }
+                                    .padding(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = "搜尋目前文件",
+                                    tint = if (isDocumentSearchOpen) palette.accent else palette.inkPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                         if (hasActiveFile && !isPreviewMode) {
                             Box(
@@ -749,12 +940,7 @@ fun EditorScreen(
                 modifier = Modifier.then(if (isFullscreen) Modifier else Modifier.navigationBarsPadding())
             )
         } else if (hasActiveFile && !isPreviewMode && shouldSuppressVirtualKeyboard && !forceShowToolbarWithHwKeyboard) {
-            // Compact Bluetooth keyboard status bar with instant 繁中 / 日文 / EN switching
-            val displayedPreset = if (activeInputLanguage != InputLanguagePreset.AUTO) {
-                activeInputLanguage
-            } else {
-                ImeLanguageHelper.detectCurrentPreset(systemImeStatus)
-            }
+            // Compact Bluetooth keyboard status bar — delegates language switching & candidate selection natively to Gboard
             val showSystemImeWarning = systemImeStatus.showVirtualKeyboardWithHardKeyboard ||
                 sawFullVirtualKeyboardWithHardware
 
@@ -777,7 +963,7 @@ fun EditorScreen(
                             .weight(1f)
                             .horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Keyboard,
@@ -785,39 +971,16 @@ fun EditorScreen(
                             tint = palette.accent,
                             modifier = Modifier.size(15.dp)
                         )
-                        // Quick language pills (switches Gboard via EditorInfo.hintLocales without virtual keyboard)
-                        InputLanguagePreset.QUICK_SWITCH_ORDER.forEach { preset ->
-                            val isSelected = displayedPreset == preset
-                            Text(
-                                text = preset.shortLabel,
-                                color = if (isSelected) palette.accent else palette.inkSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (isSelected) palette.accentSoft else Color.Transparent)
-                                    .border(
-                                        width = 0.6.dp,
-                                        color = if (isSelected) palette.accent.copy(alpha = 0.55f) else palette.divider,
-                                        shape = RoundedCornerShape(6.dp)
-                                    )
-                                    .clickable { switchInputLanguage(preset) }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
                         Text(
-                            text = when {
-                                languageFeedbackMessage != null -> languageFeedbackMessage!!
-                                isComposingCjk && editorSettings.hardwareKeyboardCjkCandidateNav ->
-                                    "選字中：1–9・空白／←→"
-                                else ->
-                                    "Alt+Space / F2 切換語言"
+                            text = if (isComposingCjk) {
+                                "選字中 · 由 ${systemImeStatus.activeImeLabel} 原生選字"
+                            } else {
+                                "藍牙鍵盤模式 · 由 ${systemImeStatus.activeImeLabel} 切換語言"
                             },
                             color = palette.inkSecondary,
                             fontSize = 11.sp,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 2.dp)
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -1017,3 +1180,147 @@ private fun HardwareCandidateBar(
         }
     }
 }
+
+@Composable
+private fun DocumentSearchBar(
+    query: String,
+    matchCount: Int,
+    activeMatchIndex: Int,
+    focusRequester: FocusRequester,
+    onQueryChange: (String) -> Unit,
+    onPreviousMatch: () -> Unit,
+    onNextMatch: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalTypeHushPalette.current
+    val hasMatches = matchCount > 0
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(palette.surfaceElevated)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.canvasBackground)
+                    .border(0.8.dp, palette.divider, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "搜尋目前文件內容…",
+                            color = palette.inkSecondary.copy(alpha = 0.65f),
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = palette.inkPrimary,
+                            fontSize = 13.sp
+                        ),
+                        cursorBrush = SolidColor(palette.cursorColor),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onNextMatch() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                            .onPreviewKeyEvent { event ->
+                                if (event.type == KeyEventType.KeyDown) {
+                                    when (event.key) {
+                                        Key.Escape -> {
+                                            onClose()
+                                            true
+                                        }
+                                        Key.Enter -> {
+                                            if (event.isShiftPressed) onPreviousMatch() else onNextMatch()
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                } else {
+                                    false
+                                }
+                            }
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    Text(
+                        text = if (hasMatches) {
+                            "${(activeMatchIndex + 1).coerceIn(1, matchCount)}/$matchCount"
+                        } else {
+                            "0/0"
+                        },
+                        color = if (hasMatches) palette.accent else palette.inkSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onPreviousMatch,
+                enabled = hasMatches,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    contentDescription = "上一個相符處",
+                    tint = if (hasMatches) palette.inkPrimary else palette.inkSecondary.copy(alpha = 0.35f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onNextMatch,
+                enabled = hasMatches,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "下一個相符處",
+                    tint = if (hasMatches) palette.inkPrimary else palette.inkSecondary.copy(alpha = 0.35f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "關閉文件搜尋",
+                    tint = palette.inkSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        HorizontalDivider(color = palette.divider, thickness = 0.6.dp)
+    }
+}
+

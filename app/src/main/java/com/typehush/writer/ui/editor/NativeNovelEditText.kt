@@ -7,11 +7,12 @@ import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
-import android.os.LocaleList
 import android.text.Editable
 import android.text.InputType
+import android.text.Spanned
 import android.text.TextWatcher
 import android.text.method.ArrowKeyMovementMethod
+import android.text.style.BackgroundColorSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -19,7 +20,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.TextView
 import androidx.compose.runtime.Composable
@@ -31,20 +31,21 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.viewinterop.AndroidView
 import com.typehush.writer.data.model.EditorFontFamily
 import com.typehush.writer.data.model.EditorSettings
 import com.typehush.writer.domain.CjkCandidateKeyAction
+import com.typehush.writer.domain.DocumentSearchMatch
 import com.typehush.writer.domain.EditorHardwareShortcut
 import com.typehush.writer.domain.HardwareKeyboardKeyMapper
-import com.typehush.writer.domain.InputLanguagePreset
 import com.typehush.writer.ui.theme.TypeHushPalette
 
 /**
- * Snapshot of Android TextView Layout line metrics used by Focus Mode to keep the active
- * typing line dead-center and align the 3-line sharp band with the outer blurred layer.
+ * Snapshot of Android TextView Layout line metrics used by Focus Mode and in-document search
+ * to center the active typing line or smoothly scroll to a matched occurrence.
  */
 data class EditorLineMetrics(
     val lineTops: List<Float>,
@@ -52,15 +53,14 @@ data class EditorLineMetrics(
     val activeLine: Int
 )
 
+private class SearchHighlightSpan(color: Int) : BackgroundColorSpan(color)
+
 /**
  * Native Android EditText tailored for distraction-free novel writing with Bluetooth keyboards & Gboard.
  *
- * Why native EditText instead of Compose 1.7 BasicTextField:
- * 1. Compose 1.7 TextInputServiceAndroid unconditionally forces WindowInsetsController.show(IME)
- *    on StartInput, which overrides hardware keyboard detection and pops up Gboard's virtual keyboard.
- * 2. Native EditText uses genuine EditableInputConnection and framework showSoftInputOnFocus,
- *    matching standard Android apps so Gboard stays in physical-keyboard mode with 1-9 candidate
- *    selection, arrow navigation, and direct imeHintLocales switching via restartInput().
+ * Uses Android's genuine EditableInputConnection and framework showSoftInputOnFocus so Gboard
+ * natively manages physical-keyboard typing, candidate selection, and input language switching
+ * without Compose 1.7's forced WindowInsetsController.show(IME).
  */
 @SuppressLint("AppCompatCustomView")
 class NovelEditText(context: Context) : EditText(context) {
@@ -82,6 +82,7 @@ class NovelEditText(context: Context) : EditText(context) {
     private var appliedFontFamily: EditorFontFamily? = null
     private var appliedFontSizeSp: Float = -1f
     private var appliedLineHeightMultiplier: Float = -1f
+    private var appliedHighlightSignature: String = ""
 
     init {
         background = null
@@ -153,28 +154,17 @@ class NovelEditText(context: Context) : EditText(context) {
                 }
             }
 
-            // 2. Quick language-switching shortcuts (works even while composing;
-            // Shift+Space is intentionally NOT mapped so Gboard native switch keeps working)
-            val langShortcut = HardwareKeyboardKeyMapper.mapLanguageShortcut(
-                keyCode = keyCode,
-                isCtrlPressed = isCtrl,
-                isShiftPressed = isShift,
-                isAltPressed = isAlt
-            )
-            if (langShortcut != null && onHardwareShortcut(langShortcut)) {
-                return true
-            }
-
-            // 3. While Gboard / CJK IME has an active composing span, let Android & Gboard
-            // handle all digits, space, arrows, and Enter natively without interference.
+            // 2. While Gboard / CJK IME has an active composing span, let Android & Gboard
+            // handle all digits, space, arrows, language keys, and Enter natively without interference.
             val editable = text
             val isComposing = editable != null && BaseInputConnection.getComposingSpanStart(editable) >= 0
             if (isComposing) {
                 return super.onKeyDown(keyCode, event)
             }
 
-            // 4. Writing shortcuts (Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, Ctrl+S, Ctrl+Shift+F, Alt+F, F11, Ctrl+/)
-            val editorShortcut = HardwareKeyboardKeyMapper.mapEditorShortcut(
+            // 3. Pure writing shortcuts (Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, Ctrl+S, Ctrl+F, Ctrl+Shift+F,
+            // Alt+F, F11, Ctrl+/). Never intercepts any IME language-switch keys (delegated to Gboard).
+            val editorShortcut = HardwareKeyboardKeyMapper.mapNativeEditorShortcut(
                 keyCode = keyCode,
                 isCtrlPressed = isCtrl,
                 isShiftPressed = isShift,
@@ -185,7 +175,7 @@ class NovelEditText(context: Context) : EditText(context) {
             }
         }
 
-        // 5. All normal typing and Left/Right/Up/Down/Home/End cursor navigation handled natively by EditText
+        // 4. All normal typing and Left/Right/Up/Down/Home/End cursor navigation handled natively by EditText
         return super.onKeyDown(keyCode, event)
     }
 
@@ -205,6 +195,7 @@ class NovelEditText(context: Context) : EditText(context) {
                 setSelection(safeStart, safeEnd)
                 lastReportedText = incoming.text
                 lastReportedSelection = targetSelection
+                appliedHighlightSignature = ""
             } finally {
                 isSyncingFromCompose = false
             }
@@ -229,14 +220,53 @@ class NovelEditText(context: Context) : EditText(context) {
         }
     }
 
-    fun applyInputLanguageHint(preset: InputLanguagePreset) {
-        imeHintLocales = if (preset.bcp47Tags.isEmpty()) {
-            null
-        } else {
-            LocaleList.forLanguageTags(preset.bcp47Tags.joinToString(","))
+    /**
+     * Highlights in-document search matches inside the Editable using dedicated marker spans
+     * without mutating text or disrupting Gboard's IME composing spans.
+     */
+    fun applySearchHighlights(
+        matches: List<DocumentSearchMatch>,
+        activeMatchIndex: Int,
+        activeColorArgb: Int,
+        passiveColorArgb: Int
+    ) {
+        val editable = text ?: return
+        val signature = "${editable.length}|${matches.size}|$activeMatchIndex|${matches.firstOrNull()?.start}|${matches.lastOrNull()?.end}|$activeColorArgb"
+        if (signature == appliedHighlightSignature) return
+        appliedHighlightSignature = signature
+
+        isSyncingFromCompose = true
+        try {
+            val existing = editable.getSpans(0, editable.length, SearchHighlightSpan::class.java)
+            for (span in existing) {
+                editable.removeSpan(span)
+            }
+            val len = editable.length
+            matches.forEachIndexed { idx, match ->
+                val s = match.start.coerceIn(0, len)
+                val e = match.end.coerceIn(s, len)
+                if (e > s) {
+                    val color = if (idx == activeMatchIndex) activeColorArgb else passiveColorArgb
+                    editable.setSpan(
+                        SearchHighlightSpan(color),
+                        s,
+                        e,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                }
+            }
+        } finally {
+            isSyncingFromCompose = false
         }
-        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.restartInput(this)
+    }
+
+    fun getLineTopForOffset(offset: Int): Float? {
+        val textLayout = layout ?: return null
+        val textLen = text?.length ?: 0
+        if (textLayout.lineCount <= 0) return null
+        val safe = offset.coerceIn(0, textLen)
+        val line = textLayout.getLineForOffset(safe).coerceIn(0, textLayout.lineCount - 1)
+        return textLayout.getLineTop(line).toFloat()
     }
 
     fun applyThemeAndTypography(
@@ -334,12 +364,14 @@ fun NativeNovelEditor(
     suppressVirtualKeyboard: Boolean,
     isFocusModeActive: Boolean,
     isSymbolCandidateBarActive: Boolean,
-    activeInputLanguage: InputLanguagePreset,
-    languageSwitchGeneration: Int,
+    searchMatches: List<DocumentSearchMatch>,
+    activeSearchMatchIndex: Int,
+    focusRequestToken: Int,
     onValueChange: (TextFieldValue) -> Unit,
     onLineMetricsChanged: (EditorLineMetrics) -> Unit,
     onSymbolCandidateKeyAction: (CjkCandidateKeyAction) -> Boolean,
     onHardwareShortcut: (EditorHardwareShortcut) -> Boolean,
+    onEditTextReady: (NovelEditText) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val latestOnValueChange by rememberUpdatedState(onValueChange)
@@ -348,28 +380,32 @@ fun NativeNovelEditor(
     val latestCjkNavEnabled by rememberUpdatedState(editorSettings.hardwareKeyboardCjkCandidateNav)
     val latestOnSymbolAction by rememberUpdatedState(onSymbolCandidateKeyAction)
     val latestOnShortcut by rememberUpdatedState(onHardwareShortcut)
+    val latestOnReady by rememberUpdatedState(onEditTextReady)
 
     var editTextRef by remember { mutableStateOf<NovelEditText?>(null) }
 
-    // Apply Gboard / IME hintLocales in place via restartInput() without losing focus or popping up IME
-    LaunchedEffect(editTextRef, languageSwitchGeneration) {
-        if (languageSwitchGeneration > 0) {
-            editTextRef?.applyInputLanguageHint(activeInputLanguage)
-        }
-    }
-
-    // When a Bluetooth keyboard is connected, keep the native EditText focused so the user can
-    // start typing immediately with zero virtual keyboard popup (showSoftInputOnFocus = false).
-    LaunchedEffect(editTextRef, suppressVirtualKeyboard) {
+    // Defer requestFocus until attached to window so AndroidViewHolder's OnGlobalFocusChangeListener
+    // syncs Compose FocusOwner cleanly (preventing dropped hardware keyboard events).
+    LaunchedEffect(editTextRef, suppressVirtualKeyboard, focusRequestToken) {
         val view = editTextRef ?: return@LaunchedEffect
         view.showSoftInputOnFocus = !suppressVirtualKeyboard
-        if (suppressVirtualKeyboard && !view.hasFocus()) {
-            view.requestFocus()
+        if ((suppressVirtualKeyboard || focusRequestToken > 0) && !view.hasFocus()) {
+            view.post {
+                if (view.isAttachedToWindow && !view.hasFocus()) {
+                    view.requestFocus()
+                }
+            }
         }
     }
 
+    val activeHighlightArgb = palette.accent.copy(alpha = 0.36f).toArgb()
+    val passiveHighlightArgb = palette.accent.copy(alpha = 0.16f).toArgb()
+
+    // CRITICAL: Modifier.onKeyEvent { false } guarantees a KeyInputModifierNode exists in
+    // Compose 1.7's FocusOwnerImpl.dispatchKeyEvent so hardware keyboard KeyEvents are ALWAYS
+    // forwarded via onFocusedItem -> ViewGroup.dispatchKeyEvent -> NovelEditText!
     AndroidView(
-        modifier = modifier,
+        modifier = modifier.onKeyEvent { false },
         factory = { context ->
             NovelEditText(context).apply {
                 layoutParams = ViewGroup.LayoutParams(
@@ -384,11 +420,19 @@ fun NativeNovelEditor(
                     densityScale = context.resources.displayMetrics.density
                 )
                 syncFromCompose(textFieldValue)
+                applySearchHighlights(
+                    matches = searchMatches,
+                    activeMatchIndex = activeSearchMatchIndex,
+                    activeColorArgb = activeHighlightArgb,
+                    passiveColorArgb = passiveHighlightArgb
+                )
                 editTextRef = this
+                latestOnReady(this)
             }
         },
         update = { view ->
             editTextRef = view
+            latestOnReady(view)
             view.isSymbolCandidateBarActive = { latestIsSymbolBarActive }
             view.hardwareCjkCandidateNavEnabled = { latestCjkNavEnabled }
             view.onSymbolCandidateKeyAction = { latestOnSymbolAction(it) }
@@ -403,6 +447,12 @@ fun NativeNovelEditor(
                 densityScale = view.resources.displayMetrics.density
             )
             view.syncFromCompose(textFieldValue)
+            view.applySearchHighlights(
+                matches = searchMatches,
+                activeMatchIndex = activeSearchMatchIndex,
+                activeColorArgb = activeHighlightArgb,
+                passiveColorArgb = passiveHighlightArgb
+            )
         }
     )
 }

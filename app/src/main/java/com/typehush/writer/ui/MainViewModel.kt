@@ -517,6 +517,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleFolderCollapsed(folderRelativePath: String) {
+        val current = _uiState.value.settings.collapsedFolderPaths
+        val updated = if (folderRelativePath in current) {
+            current - folderRelativePath
+        } else {
+            current + folderRelativePath
+        }
+        _uiState.update { it.copy(settings = it.settings.copy(collapsedFolderPaths = updated)) }
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(collapsedFolderPaths = updated) }
+        }
+    }
+
     fun renameNode(relativePath: String, newName: String) {
         viewModelScope.launch {
             runCatching {
@@ -530,7 +543,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         updatedPath + currentActive.removePrefix(relativePath)
                     else -> currentActive
                 }
-                _uiState.update { it.copy(tree = tree, activeFilePath = remappedActive) }
+                val currentCollapsed = _uiState.value.settings.collapsedFolderPaths
+                val remappedCollapsed = currentCollapsed.map { path ->
+                    when {
+                        path == relativePath -> updatedPath
+                        path.startsWith("$relativePath/") -> updatedPath + path.removePrefix(relativePath)
+                        else -> path
+                    }
+                }.toSet()
+                _uiState.update {
+                    it.copy(
+                        tree = tree,
+                        activeFilePath = remappedActive,
+                        settings = it.settings.copy(collapsedFolderPaths = remappedCollapsed)
+                    )
+                }
+                if (remappedCollapsed != currentCollapsed) {
+                    settingsRepo.updateSettings { it.copy(collapsedFolderPaths = remappedCollapsed) }
+                }
             }.onFailure { err ->
                 showTransientStatus(err.message ?: "重新命名失敗")
             }
@@ -548,7 +578,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val tree = localRepo.loadTree()
                 val curActive = _uiState.value.activeFilePath
                 val activeWasDeleted = curActive == relativePath || (curActive != null && curActive.startsWith("$relativePath/"))
-                _uiState.update { it.copy(tree = tree) }
+                val currentCollapsed = _uiState.value.settings.collapsedFolderPaths
+                val cleanedCollapsed = currentCollapsed.filterNot { path ->
+                    path == relativePath || path.startsWith("$relativePath/")
+                }.toSet()
+                _uiState.update {
+                    it.copy(
+                        tree = tree,
+                        settings = it.settings.copy(collapsedFolderPaths = cleanedCollapsed)
+                    )
+                }
+                if (cleanedCollapsed != currentCollapsed) {
+                    settingsRepo.updateSettings { it.copy(collapsedFolderPaths = cleanedCollapsed) }
+                }
                 if (activeWasDeleted) {
                     val nextFile = localRepo.listAllMarkdownFiles().firstOrNull()?.relativePath
                     if (nextFile != null) {

@@ -105,4 +105,49 @@ class LibrarySearchAndEmptyWorkspaceTest {
         assertEquals(1, results[0].totalMatchCount)
         assertEquals(2, results[0].matches[0].lineNumber)
     }
+
+    @Test
+    fun `in-document search finds all case-insensitive occurrences and wraps next and previous indices`() {
+        val doc = "林寒握緊青霜劍，說道：TypeHush 記錄了青霜劍與 typehush 的傳說。"
+
+        val cjkMatches = com.typehush.writer.domain.InDocumentSearchHelper.findMatches(doc, "青霜劍")
+        assertEquals(2, cjkMatches.size)
+        assertEquals("青霜劍", doc.substring(cjkMatches[0].start, cjkMatches[0].end))
+        assertEquals("青霜劍", doc.substring(cjkMatches[1].start, cjkMatches[1].end))
+
+        val enMatches = com.typehush.writer.domain.InDocumentSearchHelper.findMatches(doc, "typehush")
+        assertEquals(2, enMatches.size)
+        assertEquals("TypeHush", doc.substring(enMatches[0].start, enMatches[0].end))
+        assertEquals("typehush", doc.substring(enMatches[1].start, enMatches[1].end))
+
+        assertTrue(com.typehush.writer.domain.InDocumentSearchHelper.findMatches(doc, "").isEmpty())
+        assertEquals(-1, com.typehush.writer.domain.InDocumentSearchHelper.nextMatchIndex(0, 0))
+        assertEquals(-1, com.typehush.writer.domain.InDocumentSearchHelper.previousMatchIndex(0, 0))
+
+        // Wrap-around navigation across 3 matches
+        assertEquals(0, com.typehush.writer.domain.InDocumentSearchHelper.nextMatchIndex(-1, 3))
+        assertEquals(1, com.typehush.writer.domain.InDocumentSearchHelper.nextMatchIndex(0, 3))
+        assertEquals(0, com.typehush.writer.domain.InDocumentSearchHelper.nextMatchIndex(2, 3))
+        assertEquals(2, com.typehush.writer.domain.InDocumentSearchHelper.previousMatchIndex(0, 3))
+        assertEquals(1, com.typehush.writer.domain.InDocumentSearchHelper.previousMatchIndex(2, 3))
+    }
+
+    @Test
+    fun `AppSettings persists collapsedFolderPaths and defaults safely on legacy JSON`() {
+        val json = kotlinx.serialization.json.Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
+        val settings = com.typehush.writer.data.model.AppSettings(
+            collapsedFolderPaths = setOf("第一卷", "第一卷/設定集")
+        )
+        val encoded = json.encodeToString(com.typehush.writer.data.model.AppSettings.serializer(), settings)
+        val decoded = json.decodeFromString(com.typehush.writer.data.model.AppSettings.serializer(), encoded)
+        assertEquals(setOf("第一卷", "第一卷/設定集"), decoded.collapsedFolderPaths)
+
+        // Legacy settings JSON without collapsedFolderPaths must default to emptySet
+        val legacyDecoded = json.decodeFromString(com.typehush.writer.data.model.AppSettings.serializer(), "{}")
+        assertTrue(legacyDecoded.collapsedFolderPaths.isEmpty())
+    }
 }
+

@@ -181,6 +181,7 @@ data class AppSettings(
     val aiProfiles: List<AiProfile> = AiProfile.defaultProfiles(),
     val activeAiProfileId: String = "gemini-2.5-flash",
     val lastOpenedFilePath: String? = null,
+    val collapsedFolderPaths: Set<String> = emptySet(),
     val update: UpdateConfig = UpdateConfig()
 ) {
     val activeAiProfile: AiProfile

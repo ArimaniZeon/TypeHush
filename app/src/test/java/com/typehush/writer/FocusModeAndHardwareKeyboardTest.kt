@@ -290,4 +290,94 @@ class FocusModeAndHardwareKeyboardTest {
         assertEquals(50f, band.clearBandTopPx, 0.01f)
         assertEquals(200f, band.clearBandBottomPx, 0.01f)
     }
+
+    @Test
+    fun `native editor shortcut mapper supports Ctrl+F search and leaves all language keys to Gboard`() {
+        assertEquals(
+            EditorHardwareShortcut.ToggleDocumentSearch,
+            HardwareKeyboardKeyMapper.mapNativeEditorShortcut(
+                KeyEvent.KEYCODE_F,
+                isCtrlPressed = true,
+                isShiftPressed = false,
+                isAltPressed = false
+            )
+        )
+        assertEquals(
+            EditorHardwareShortcut.ToggleFocusMode,
+            HardwareKeyboardKeyMapper.mapNativeEditorShortcut(
+                KeyEvent.KEYCODE_F,
+                isCtrlPressed = true,
+                isShiftPressed = true,
+                isAltPressed = false
+            )
+        )
+        assertEquals(
+            EditorHardwareShortcut.TriggerSync,
+            HardwareKeyboardKeyMapper.mapNativeEditorShortcut(
+                KeyEvent.KEYCODE_S,
+                isCtrlPressed = true,
+                isShiftPressed = false,
+                isAltPressed = false
+            )
+        )
+
+        // Language switching keys must NOT be intercepted in native EditText mode (handled by Gboard/OS)
+        assertNull(
+            HardwareKeyboardKeyMapper.mapNativeEditorShortcut(
+                KeyEvent.KEYCODE_SPACE,
+                isCtrlPressed = true,
+                isShiftPressed = false,
+                isAltPressed = false
+            )
+        )
+        assertNull(
+            HardwareKeyboardKeyMapper.mapNativeEditorShortcut(
+                KeyEvent.KEYCODE_SPACE,
+                isCtrlPressed = false,
+                isShiftPressed = true,
+                isAltPressed = false
+            )
+        )
+        assertNull(
+            HardwareKeyboardKeyMapper.mapNativeEditorShortcut(
+                KeyEvent.KEYCODE_SPACE,
+                isCtrlPressed = false,
+                isShiftPressed = false,
+                isAltPressed = true
+            )
+        )
+        assertNull(
+            HardwareKeyboardKeyMapper.mapNativeEditorShortcut(
+                KeyEvent.KEYCODE_1,
+                isCtrlPressed = false,
+                isShiftPressed = false,
+                isAltPressed = true
+            )
+        )
+        assertNull(
+            HardwareKeyboardKeyMapper.mapNativeEditorShortcut(
+                KeyEvent.KEYCODE_F2,
+                isCtrlPressed = false,
+                isShiftPressed = false,
+                isAltPressed = false
+            )
+        )
+        assertNull(
+            HardwareKeyboardKeyMapper.mapNativeEditorShortcut(
+                KeyEvent.KEYCODE_LANGUAGE_SWITCH,
+                isCtrlPressed = false,
+                isShiftPressed = false,
+                isAltPressed = false
+            )
+        )
+        assertNull(
+            HardwareKeyboardKeyMapper.mapNativeEditorShortcut(
+                KeyEvent.KEYCODE_A,
+                isCtrlPressed = false,
+                isShiftPressed = false,
+                isAltPressed = false
+            )
+        )
+    }
 }
+

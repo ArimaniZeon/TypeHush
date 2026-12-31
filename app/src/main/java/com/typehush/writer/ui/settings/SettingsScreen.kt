@@ -360,10 +360,10 @@ private fun AppearanceSettingsTab(
                 text = when {
                     isHardwareKeyboardConnected -> {
                         val name = detectedHardwareKeyboardName?.let { "：$it" }.orEmpty()
-                        "⌨ 已偵測到外接實體鍵盤$name（目前輸入法：${systemImeStatus.activeImeLabel}）\n快捷鍵：Alt+Space／Ctrl+Space／F2 循環切換語言 · Alt+1/2/3 直切繁中／日文／英文 · Shift+Space 保留給 Gboard 原生切換 · Ctrl+/ 符號選字 · Ctrl+Shift+F 專注模式"
+                        "⌨ 已偵測到外接實體鍵盤$name（目前輸入法：${systemImeStatus.activeImeLabel}）\n語言切換與組字選字完整交由 Gboard／系統輸入法原生處理 · 快捷鍵：Ctrl+F 搜尋目前文件 · Ctrl+/ 符號選字 · Ctrl+Shift+F 專注模式 · Ctrl+S 同步"
                     }
                     editor.forceHardwareKeyboardMode ->
-                        "⌨ 已手動強制啟用實體鍵盤模式（目前輸入法：${systemImeStatus.activeImeLabel}，一律隱藏虛擬鍵盤）"
+                        "⌨ 已手動強制啟用實體鍵盤模式（目前輸入法：${systemImeStatus.activeImeLabel}，一律隱藏虛擬鍵盤；語言切換由 Gboard 原生處理）"
                     else ->
                         "目前未偵測到外接藍牙／實體鍵盤（目前輸入法：${systemImeStatus.activeImeLabel}）；連接後或按下任意實體鍵將自動啟用"
                 },

@@ -64,6 +64,7 @@ sealed interface EditorHardwareShortcut {
     data object ToggleFullscreen : EditorHardwareShortcut
     data object TriggerSync : EditorHardwareShortcut
     data object ToggleCandidatePicker : EditorHardwareShortcut
+    data object ToggleDocumentSearch : EditorHardwareShortcut
     data object CycleInputLanguage : EditorHardwareShortcut
     data class SelectInputLanguage(val preset: InputLanguagePreset) : EditorHardwareShortcut
     data object OpenSystemImePicker : EditorHardwareShortcut
@@ -203,15 +204,15 @@ object HardwareKeyboardKeyMapper {
     }
 
     /**
-     * Maps hardware keyboard editor shortcuts when not actively composing CJK candidates.
+     * Maps pure writing/editor shortcuts for native EditText (intentionally does NOT intercept
+     * any IME language-switching keys so Gboard & Android OS manage input language natively).
      */
-    fun mapEditorShortcut(
+    fun mapNativeEditorShortcut(
         keyCode: Int,
         isCtrlPressed: Boolean,
         isShiftPressed: Boolean,
         isAltPressed: Boolean
     ): EditorHardwareShortcut? {
-        mapLanguageShortcut(keyCode, isCtrlPressed, isShiftPressed, isAltPressed)?.let { return it }
         return when {
             isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_Z ->
                 EditorHardwareShortcut.Undo
@@ -221,6 +222,8 @@ object HardwareKeyboardKeyMapper {
                 EditorHardwareShortcut.Redo
             isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_S ->
                 EditorHardwareShortcut.TriggerSync
+            isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_F ->
+                EditorHardwareShortcut.ToggleDocumentSearch
             (isCtrlPressed && isShiftPressed && keyCode == KeyEvent.KEYCODE_F) ||
                 (isAltPressed && !isCtrlPressed && keyCode == KeyEvent.KEYCODE_F) ->
                 EditorHardwareShortcut.ToggleFocusMode
@@ -230,6 +233,19 @@ object HardwareKeyboardKeyMapper {
                 EditorHardwareShortcut.ToggleCandidatePicker
             else -> null
         }
+    }
+
+    /**
+     * Maps hardware keyboard editor shortcuts when not actively composing CJK candidates.
+     */
+    fun mapEditorShortcut(
+        keyCode: Int,
+        isCtrlPressed: Boolean,
+        isShiftPressed: Boolean,
+        isAltPressed: Boolean
+    ): EditorHardwareShortcut? {
+        mapLanguageShortcut(keyCode, isCtrlPressed, isShiftPressed, isAltPressed)?.let { return it }
+        return mapNativeEditorShortcut(keyCode, isCtrlPressed, isShiftPressed, isAltPressed)
     }
 
     fun isDirectionalNavigationKey(keyCode: Int): Boolean {
