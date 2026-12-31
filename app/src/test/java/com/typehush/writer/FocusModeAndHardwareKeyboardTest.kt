@@ -379,5 +379,57 @@ class FocusModeAndHardwareKeyboardTest {
             )
         )
     }
+
+    @Test
+    fun `soft virtual keyboard suppression only triggers automatically for system-standard physical keyboards`() {
+        val standard = com.typehush.writer.data.input.HardwareKeyboardRecognition.SYSTEM_STANDARD
+        val nonStandard = com.typehush.writer.data.input.HardwareKeyboardRecognition.NON_STANDARD_HID
+        val none = com.typehush.writer.data.input.HardwareKeyboardRecognition.NONE
+
+        // Standard keyboard (e.g. Logitech K760): suppresses soft IME automatically when setting is ON
+        assertTrue(
+            com.typehush.writer.data.input.HardwareKeyboardStatus.shouldSuppressSoftVirtualKeyboard(
+                recognition = standard,
+                hideVirtualKeyboardSetting = true,
+                forceHardwareKeyboardMode = false
+            )
+        )
+        // Non-standard BLE keyboard (Android Physical Keyboard = Not connected): must NOT auto-suppress
+        // so Gboard can stay alive for CJK composing without flashing/crashing
+        assertEquals(
+            false,
+            com.typehush.writer.data.input.HardwareKeyboardStatus.shouldSuppressSoftVirtualKeyboard(
+                recognition = nonStandard,
+                hideVirtualKeyboardSetting = true,
+                forceHardwareKeyboardMode = false
+            )
+        )
+        // Manual override still allows suppressing soft keyboard on focus if user explicitly turns it on
+        assertTrue(
+            com.typehush.writer.data.input.HardwareKeyboardStatus.shouldSuppressSoftVirtualKeyboard(
+                recognition = nonStandard,
+                hideVirtualKeyboardSetting = true,
+                forceHardwareKeyboardMode = true
+            )
+        )
+        // Turning off hideVirtualKeyboardSetting always disables suppression
+        assertEquals(
+            false,
+            com.typehush.writer.data.input.HardwareKeyboardStatus.shouldSuppressSoftVirtualKeyboard(
+                recognition = standard,
+                hideVirtualKeyboardSetting = false,
+                forceHardwareKeyboardMode = true
+            )
+        )
+        assertEquals(
+            false,
+            com.typehush.writer.data.input.HardwareKeyboardStatus.shouldSuppressSoftVirtualKeyboard(
+                recognition = none,
+                hideVirtualKeyboardSetting = true,
+                forceHardwareKeyboardMode = false
+            )
+        )
+    }
 }
+
 

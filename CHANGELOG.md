@@ -7,6 +7,18 @@
 
 ---
 
+## [v0.8.1] - 2026-12-31
+
+### 問題修復
+- **修復未被系統「實體鍵盤」辨識的折疊／非標準 BLE 藍牙鍵盤造成系統鍵盤一直閃退與無法入字**：
+  - 移除 `EditorScreen` 內偵測到輸入法高度 `> 140dp` 時反覆呼叫 `hideSoftInputFromWindow()`／`WindowInsetsController.hide(IME)` 強殺系統鍵盤的迴圈，徹底杜絕與 Gboard 搶奪視窗導致閃退與中斷組字會話的問題。
+  - 升級 `HardwareKeyboardMonitor` 區分 **系統標準實體鍵盤（`SYSTEM_STANDARD`，如 Logitech K760）** 與 **非標準 HID 藍牙鍵盤（`NON_STANDARD_HID`，系統「實體鍵盤」顯示未連接的折疊 BLE 鍵盤）**：
+    - 標準實體鍵盤維持自動隱藏虛擬鍵盤並與 Gboard 右下角浮島無縫配合；
+    - 非標準 HID 折疊鍵盤自動啟用「免閃退相容模式」，維持編輯區自動聚焦、完整實體鍵盤打字（速成／繁中／日文／英文）與所有 `Ctrl+F`／`Ctrl+Z`／`Ctrl+S`／`Ctrl+/` 快捷鍵，且絕不強行關閉 Gboard。
+  - 於「設定 → 外觀 → 藍牙／外接實體鍵盤狀態卡片」顯示即時 `HID` 與系統 `Configuration` 診斷資訊，方便一眼辨識目前鍵盤相容模式。
+
+---
+
 ## [v0.8.0] - 2026-12-31
 
 ### 問題修復

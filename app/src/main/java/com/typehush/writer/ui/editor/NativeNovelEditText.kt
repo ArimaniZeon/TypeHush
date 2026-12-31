@@ -362,6 +362,7 @@ fun NativeNovelEditor(
     editorSettings: EditorSettings,
     palette: TypeHushPalette,
     suppressVirtualKeyboard: Boolean,
+    autoFocusForHardwareKeyboard: Boolean,
     isFocusModeActive: Boolean,
     isSymbolCandidateBarActive: Boolean,
     searchMatches: List<DocumentSearchMatch>,
@@ -386,10 +387,10 @@ fun NativeNovelEditor(
 
     // Defer requestFocus until attached to window so AndroidViewHolder's OnGlobalFocusChangeListener
     // syncs Compose FocusOwner cleanly (preventing dropped hardware keyboard events).
-    LaunchedEffect(editTextRef, suppressVirtualKeyboard, focusRequestToken) {
+    LaunchedEffect(editTextRef, suppressVirtualKeyboard, autoFocusForHardwareKeyboard, focusRequestToken) {
         val view = editTextRef ?: return@LaunchedEffect
         view.showSoftInputOnFocus = !suppressVirtualKeyboard
-        if ((suppressVirtualKeyboard || focusRequestToken > 0) && !view.hasFocus()) {
+        if ((suppressVirtualKeyboard || autoFocusForHardwareKeyboard || focusRequestToken > 0) && !view.hasFocus()) {
             view.post {
                 if (view.isAttachedToWindow && !view.hasFocus()) {
                     view.requestFocus()

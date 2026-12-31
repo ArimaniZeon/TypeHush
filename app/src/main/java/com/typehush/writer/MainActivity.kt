@@ -86,9 +86,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Suppress the system virtual keyboard whenever an external Bluetooth/physical keyboard is active
-            val suppressSoftIme = effectiveHwConnected &&
-                state.settings.editor.hideVirtualKeyboardWithHardwareKeyboard
+            // Only suppress soft IME when Android officially recognizes a standard physical keyboard
+            // (where Gboard enters floating-pill mode) or when the user explicitly enables manual override.
+            // Non-standard BLE keyboards (where Android Physical Keyboard = Not connected) remain fully
+            // usable without fighting Gboard's IME window.
+            val suppressSoftIme = HardwareKeyboardStatus.shouldSuppressSoftVirtualKeyboard(
+                recognition = hwStatus.recognition,
+                hideVirtualKeyboardSetting = state.settings.editor.hideVirtualKeyboardWithHardwareKeyboard,
+                forceHardwareKeyboardMode = state.settings.editor.forceHardwareKeyboardMode
+            )
             LaunchedEffect(suppressSoftIme) {
                 applyWindowSoftInputMode(suppressSoftIme)
                 if (suppressSoftIme) {
@@ -103,6 +109,7 @@ class MainActivity : ComponentActivity() {
                     hardwareKeyboardStatus = hwStatus,
                     systemImeStatus = imeStatus,
                     effectiveHardwareKeyboardConnected = effectiveHwConnected,
+                    shouldSuppressVirtualKeyboard = suppressSoftIme,
                     onRequestHideSoftKeyboard = ::hideSoftKeyboardSafely,
                     onOpenSystemImePicker = {
                         ImeLanguageHelper.showInputMethodPicker(this@MainActivity)
@@ -209,6 +216,7 @@ private fun TypeHushApp(
     hardwareKeyboardStatus: HardwareKeyboardStatus,
     systemImeStatus: SystemImeStatus,
     effectiveHardwareKeyboardConnected: Boolean,
+    shouldSuppressVirtualKeyboard: Boolean,
     onRequestHideSoftKeyboard: () -> Unit,
     onOpenSystemImePicker: () -> Unit,
     onOpenPhysicalKeyboardSettings: () -> Unit
@@ -231,8 +239,7 @@ private fun TypeHushApp(
         SettingsScreen(
             settings = state.settings,
             initialTab = state.settingsInitialTab,
-            isHardwareKeyboardConnected = hardwareKeyboardStatus.isConnected,
-            detectedHardwareKeyboardName = hardwareKeyboardStatus.detectedDeviceName,
+            hardwareKeyboardStatus = hardwareKeyboardStatus,
             systemImeStatus = systemImeStatus,
             pendingCloudUploadCount = state.pendingCloudUploadCount,
             isTestingWebDav = state.isTestingWebDav,
@@ -319,6 +326,7 @@ private fun TypeHushApp(
                 isFullscreen = state.isFullscreen,
                 isPreviewMode = state.isPreviewMode,
                 isHardwareKeyboardConnected = effectiveHardwareKeyboardConnected,
+                shouldSuppressVirtualKeyboard = shouldSuppressVirtualKeyboard,
                 systemImeStatus = systemImeStatus,
                 canUndo = state.canUndo,
                 canRedo = state.canRedo,

@@ -138,6 +138,7 @@ fun EditorScreen(
     isFullscreen: Boolean,
     isPreviewMode: Boolean,
     isHardwareKeyboardConnected: Boolean,
+    shouldSuppressVirtualKeyboard: Boolean,
     systemImeStatus: SystemImeStatus,
     canUndo: Boolean,
     canRedo: Boolean,
@@ -182,8 +183,6 @@ fun EditorScreen(
 
     val isFocusModeActive = hasActiveFile && !isPreviewMode && editorSettings.focusModeEnabled
     val isComposingCjk = textFieldValue.composition != null
-    val shouldSuppressVirtualKeyboard = isHardwareKeyboardConnected &&
-        editorSettings.hideVirtualKeyboardWithHardwareKeyboard
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val imeHeightDp = with(density) { imeBottomPx.toDp() }
     val isFullVirtualKeyboardVisible = imeHeightDp > 140.dp
@@ -210,16 +209,11 @@ fun EditorScreen(
         }
     }
 
-    // Safety net: if an OEM still forces a full-height virtual keyboard (> 140dp) while a
-    // Bluetooth keyboard is active, hide it while keeping Gboard's compact candidate strip (<= 140dp).
+    // Passive diagnostic ONLY: never call hideSoftInputFromWindow() in a loop here, because
+    // forcibly killing Gboard whenever its window exceeds 140dp interrupts CJK composing and
+    // causes an endless flash-close loop on BLE keyboards that do not trigger Gboard's floating pill.
     LaunchedEffect(shouldSuppressVirtualKeyboard, isFullVirtualKeyboardVisible) {
-        if (shouldSuppressVirtualKeyboard && isFullVirtualKeyboardVisible) {
-            sawFullVirtualKeyboardWithHardware = true
-            realKeyboardController?.hide()
-            onRequestHideSoftKeyboard()
-        } else if (!systemImeStatus.showVirtualKeyboardWithHardKeyboard && !isFullVirtualKeyboardVisible) {
-            sawFullVirtualKeyboardWithHardware = false
-        }
+        sawFullVirtualKeyboardWithHardware = shouldSuppressVirtualKeyboard && isFullVirtualKeyboardVisible
     }
 
     val normalVerticalPaddingDp = if (isFullscreen) 28.dp else 18.dp
@@ -738,6 +732,7 @@ fun EditorScreen(
                             editorSettings = editorSettings,
                             palette = palette,
                             suppressVirtualKeyboard = shouldSuppressVirtualKeyboard,
+                            autoFocusForHardwareKeyboard = isHardwareKeyboardConnected,
                             isFocusModeActive = isFocusModeActive,
                             isSymbolCandidateBarActive = candidateState.isActive,
                             searchMatches = documentSearchMatches,

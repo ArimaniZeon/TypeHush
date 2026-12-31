@@ -65,6 +65,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.typehush.writer.data.input.HardwareKeyboardRecognition
+import com.typehush.writer.data.input.HardwareKeyboardStatus
 import com.typehush.writer.data.input.SystemImeStatus
 import com.typehush.writer.data.model.AiProfile
 import com.typehush.writer.data.model.AiProviderType
@@ -90,8 +92,7 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     settings: AppSettings,
     initialTab: Int = 0,
-    isHardwareKeyboardConnected: Boolean = false,
-    detectedHardwareKeyboardName: String? = null,
+    hardwareKeyboardStatus: HardwareKeyboardStatus = HardwareKeyboardStatus(),
     systemImeStatus: SystemImeStatus = SystemImeStatus(),
     pendingCloudUploadCount: Int = 0,
     isTestingWebDav: Boolean,
@@ -178,8 +179,7 @@ fun SettingsScreen(
         when (selectedTab) {
             0 -> AppearanceSettingsTab(
                 editor = settings.editor,
-                isHardwareKeyboardConnected = isHardwareKeyboardConnected,
-                detectedHardwareKeyboardName = detectedHardwareKeyboardName,
+                hardwareKeyboardStatus = hardwareKeyboardStatus,
                 systemImeStatus = systemImeStatus,
                 onUpdate = onUpdateEditor,
                 onOpenSystemImePicker = onOpenSystemImePicker,
@@ -226,8 +226,7 @@ fun SettingsScreen(
 @Composable
 private fun AppearanceSettingsTab(
     editor: EditorSettings,
-    isHardwareKeyboardConnected: Boolean,
-    detectedHardwareKeyboardName: String?,
+    hardwareKeyboardStatus: HardwareKeyboardStatus,
     systemImeStatus: SystemImeStatus,
     onUpdate: (EditorSettings) -> Unit,
     onOpenSystemImePicker: () -> Unit,
@@ -349,23 +348,28 @@ private fun AppearanceSettingsTab(
 
         SectionLabel("藍牙／外接實體鍵盤與 Gboard 支援")
 
+        val diagSuffix = hardwareKeyboardStatus.diagnosticDetail.takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
         Surface(
             shape = RoundedCornerShape(10.dp),
-            color = if (isHardwareKeyboardConnected || editor.forceHardwareKeyboardMode) palette.accentSoft else palette.surfaceElevated,
+            color = if (hardwareKeyboardStatus.isConnected || editor.forceHardwareKeyboardMode) palette.accentSoft else palette.surfaceElevated,
             modifier = Modifier
                 .fillMaxWidth()
                 .border(0.8.dp, palette.divider, RoundedCornerShape(10.dp))
         ) {
             Text(
                 text = when {
-                    isHardwareKeyboardConnected -> {
-                        val name = detectedHardwareKeyboardName?.let { "：$it" }.orEmpty()
-                        "⌨ 已偵測到外接實體鍵盤$name（目前輸入法：${systemImeStatus.activeImeLabel}）\n語言切換與組字選字完整交由 Gboard／系統輸入法原生處理 · 快捷鍵：Ctrl+F 搜尋目前文件 · Ctrl+/ 符號選字 · Ctrl+Shift+F 專注模式 · Ctrl+S 同步"
+                    hardwareKeyboardStatus.recognition == HardwareKeyboardRecognition.SYSTEM_STANDARD -> {
+                        val name = hardwareKeyboardStatus.detectedDeviceName?.let { "：$it" }.orEmpty()
+                        "⌨ 已偵測到系統標準實體鍵盤$name（目前輸入法：${systemImeStatus.activeImeLabel}$diagSuffix）\n語言切換與組字選字完整交由 Gboard 原生處理 · 快捷鍵：Ctrl+F 搜尋目前文件 · Ctrl+/ 符號選字 · Ctrl+Shift+F 專注模式 · Ctrl+S 同步"
+                    }
+                    hardwareKeyboardStatus.recognition == HardwareKeyboardRecognition.NON_STANDARD_HID -> {
+                        val name = hardwareKeyboardStatus.detectedDeviceName?.let { "：$it" }.orEmpty()
+                        "⌨ 已偵測到相容模式藍牙鍵盤$name（系統「實體鍵盤」未辨識此裝置$diagSuffix）\nTypeHush 已啟用免閃退相容模式：實體鍵盤輸入與 Ctrl+F／Ctrl+Z／Ctrl+S／Ctrl+/ 快捷鍵皆可正常使用，且不會強行關閉 Gboard 以避免輸入法閃退"
                     }
                     editor.forceHardwareKeyboardMode ->
-                        "⌨ 已手動強制啟用實體鍵盤模式（目前輸入法：${systemImeStatus.activeImeLabel}，一律隱藏虛擬鍵盤；語言切換由 Gboard 原生處理）"
+                        "⌨ 已手動強制啟用實體鍵盤模式（目前輸入法：${systemImeStatus.activeImeLabel}$diagSuffix；點擊編輯區不主動彈出虛擬鍵盤）"
                     else ->
-                        "目前未偵測到外接藍牙／實體鍵盤（目前輸入法：${systemImeStatus.activeImeLabel}）；連接後或按下任意實體鍵將自動啟用"
+                        "目前未偵測到外接藍牙／實體鍵盤（目前輸入法：${systemImeStatus.activeImeLabel}$diagSuffix）；連接後或按下任意實體鍵將自動啟用"
                 },
                 color = palette.inkPrimary,
                 fontSize = 12.sp,
@@ -427,15 +431,15 @@ private fun AppearanceSettingsTab(
         }
 
         ToggleRow(
-            title = "外接藍牙鍵盤時自動隱藏虛擬鍵盤",
-            subtitle = "點擊編輯區放置光標或切換語言時不彈出完整虛擬鍵盤，並保留 Gboard 實體鍵盤精簡候選列",
+            title = "外接標準實體鍵盤時自動隱藏虛擬鍵盤",
+            subtitle = "連接系統辨識的標準實體鍵盤（如羅技）時自動隱藏完整虛擬鍵盤並保留 Gboard 浮島；未獲系統辨識的折疊 BLE 鍵盤則自動走免閃退相容模式，絕不打斷 Gboard 選字",
             checked = editor.hideVirtualKeyboardWithHardwareKeyboard,
             onCheckedChange = { onUpdate(editor.copy(hideVirtualKeyboardWithHardwareKeyboard = it)) }
         )
 
         ToggleRow(
-            title = "強制啟用藍牙鍵盤模式（手動覆寫）",
-            subtitle = "若特定折疊鍵盤未被系統回報為外接鍵盤，開啟此項可一律抑制虛擬鍵盤",
+            title = "強制啟用實體鍵盤不彈窗模式（手動覆寫）",
+            subtitle = "若使用未被系統「實體鍵盤」辨識的折疊鍵盤，但希望點擊正文時不主動彈出虛擬鍵盤（且不會強殺正在組字的 Gboard），可手動開啟此項",
             checked = editor.forceHardwareKeyboardMode,
             onCheckedChange = { onUpdate(editor.copy(forceHardwareKeyboardMode = it)) }
         )
