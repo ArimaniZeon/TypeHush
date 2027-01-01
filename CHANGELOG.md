@@ -7,6 +7,26 @@
 
 ---
 
+## [v0.10.0] - 2027-01-01
+
+### 新增功能
+- **電電轉換器 Markdown（DDmd）快捷輸入面板**：
+  - 參照 [電電轉換器 Markdown 語法](https://conv.denshochan.com/tw/markdown)，全面升級編輯器鍵盤上方 [`QuickWritingToolbar`](app/src/main/java/com/typehush/writer/ui/editor/QuickWritingToolbar.kt)，提供 **「電電MD」** 與 **「標點」** 雙分頁一鍵切換，讓電子書與中文小說排版輸入更流暢。
+  - 新增完整電電轉換器專屬語法快捷鍵（含智慧游標定位與選取包覆）：
+    - **Ruby 注音 `{漢字|注音}`**（選字後自動包覆並將游標移至 `|` 後方）、**縱中橫排 `^TCY^`**、**`H1`／`H2`／`H3`**、**`**粗體**`／`*斜體*`**（依電電建議優先採用 `*` 避免中日文黏字衝突）；
+    - **換頁／分割檔案 `===`**（自動於上下補齊空行，防止被誤判為 Setext 一級標題）；
+    - **自動編號注釋 `[^n]`**（掃描全文自動遞增編號並於文末建立 `[^n]: ` 定義，同時保持游標停留在正文原位不打斷寫作）；
+    - **引用 `> `**、**無序／編號列表 `- `／`1. `**、**圖片 `![alt](img)`**、**連結 `[text](url)`**、**頁碼 `[%頁碼]`／顯頁 `[%%顯頁]`**、**定義 `: `**、**行內程式 `` `code` ``**、**表格模板**與**水平線 `---`**。
+  - 同步升級外接藍牙鍵盤底部列的 **「電電MD」** 入口與 `Ctrl+/` 數字選字候選列（[`CandidatePaginationState.DENSHO_MARKDOWN_AND_SYMBOLS`](app/src/main/java/com/typehush/writer/domain/HardwareKeyboardInputController.kt)），共 3 頁 27 項常用電電語法與中文標點，支援 `1–9` 數字直選與空白鍵／方向鍵翻頁。
+- **免 Android 通知打擾（寫作勿擾模式）**：
+  - 於「設定 → 外觀」新增 **「免 Android 通知打擾（勿擾模式）」** 用戶自選設定（**預設關閉**），提供三種模式：
+    - **關閉（預設）**：維持系統原本通知行為；
+    - **僅在專注模式下開啟**：開啟「專注模式」時自動靜音系統通知，關閉專注模式即刻恢復；
+    - **寫作期間持續開啟**：在 TypeHush 寫作期間全程屏蔽通知彈窗、訊息聲與來電干擾。
+  - 透過 Android 官方 `ACCESS_NOTIFICATION_POLICY`（[`DoNotDisturbController`](app/src/main/java/com/typehush/writer/data/system/DoNotDisturbController.kt)）切換至「僅允許鬧鐘」勿擾等級，確保不漏聽鬧鐘；設定頁提供一鍵跳轉系統授權卡片，且於切換背景（`onStop`）、關閉 App 或退出專注模式時**自動還原使用者原先的系統勿擾狀態**；編輯頁標題列亦於啟用時顯示「`勿擾`」狀態提示。
+
+---
+
 ## [v0.9.0] - 2027-01-01
 
 ### 核心體驗升級與問題修復

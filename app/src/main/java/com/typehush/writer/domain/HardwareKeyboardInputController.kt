@@ -129,6 +129,19 @@ data class CandidatePaginationState(
             "「」", "『』", "《》", "……", "——", "，", "。", "、", "？",
             "！", "：", "；", "（）", "【】", "·", "～", "　　", "—"
         )
+
+        /**
+         * Denshochan Converter Markdown (DDmd) + novel punctuation preset for Bluetooth keyboard
+         * 1-9 instant insertion and Space/Arrow paging (Ctrl+/).
+         */
+        val DENSHO_MARKDOWN_AND_SYMBOLS: List<String> = listOf(
+            // Page 1: Denshochan Markdown essentials
+            "{Ruby|}", "^縱中橫^", "**粗體**", "*斜體*", "## H2", "===換頁", "[^n]注釋", "> 引用", "![圖]()",
+            // Page 2: Novel CJK punctuation
+            "「」", "『』", "《》", "……", "——", "，", "。", "？", "！",
+            // Page 3: Extended Denshochan Markdown & formatting
+            "# H1", "### H3", "- 列表", "1. 編號", "[連結]()", "[%頁碼]", "[%%顯頁]", "`程式`", "表格"
+        )
     }
 }
 

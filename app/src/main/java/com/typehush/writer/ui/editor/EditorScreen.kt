@@ -126,6 +126,7 @@ fun EditorScreen(
     isPreviewMode: Boolean,
     isHardwareKeyboardConnected: Boolean,
     shouldSuppressVirtualKeyboard: Boolean,
+    isDoNotDisturbActive: Boolean = false,
     systemImeStatus: SystemImeStatus,
     canUndo: Boolean,
     canRedo: Boolean,
@@ -297,6 +298,24 @@ fun EditorScreen(
 
     fun insertCandidateSymbol(symbol: String) {
         when (symbol) {
+            "{Ruby|}" -> onToolbarAction(QuickToolbarAction.InsertDenshoRuby)
+            "^縱中橫^" -> onToolbarAction(QuickToolbarAction.InsertPair("^", "^"))
+            "**粗體**" -> onToolbarAction(QuickToolbarAction.InsertPair("**", "**"))
+            "*斜體*" -> onToolbarAction(QuickToolbarAction.InsertPair("*", "*"))
+            "# H1" -> onToolbarAction(QuickToolbarAction.ToggleLinePrefix("# "))
+            "## H2" -> onToolbarAction(QuickToolbarAction.ToggleLinePrefix("## "))
+            "### H3" -> onToolbarAction(QuickToolbarAction.ToggleLinePrefix("### "))
+            "===換頁" -> onToolbarAction(QuickToolbarAction.InsertDenshoPageBreak)
+            "[^n]注釋" -> onToolbarAction(QuickToolbarAction.InsertDenshoFootnote)
+            "> 引用" -> onToolbarAction(QuickToolbarAction.ToggleLinePrefix("> "))
+            "- 列表" -> onToolbarAction(QuickToolbarAction.ToggleLinePrefix("- "))
+            "1. 編號" -> onToolbarAction(QuickToolbarAction.ToggleLinePrefix("1. "))
+            "![圖]()" -> onToolbarAction(QuickToolbarAction.InsertDenshoImage)
+            "[連結]()" -> onToolbarAction(QuickToolbarAction.InsertDenshoLink)
+            "[%頁碼]" -> onToolbarAction(QuickToolbarAction.InsertDenshoPageNumber(visible = false))
+            "[%%顯頁]" -> onToolbarAction(QuickToolbarAction.InsertDenshoPageNumber(visible = true))
+            "`程式`" -> onToolbarAction(QuickToolbarAction.InsertPair("`", "`"))
+            "表格" -> onToolbarAction(QuickToolbarAction.InsertDenshoTable)
             "「」" -> onToolbarAction(QuickToolbarAction.InsertPair("「", "」"))
             "『』" -> onToolbarAction(QuickToolbarAction.InsertPair("『", "』"))
             "《》" -> onToolbarAction(QuickToolbarAction.InsertPair("《", "》"))
@@ -360,7 +379,8 @@ fun EditorScreen(
                             text = statusMessage ?: if (hasActiveFile) {
                                 val hwPrefix = if (isHardwareKeyboardConnected) "⌨ " else ""
                                 val focusTag = if (editorSettings.focusModeEnabled) " · 專注" else ""
-                                "$hwPrefix${stats.novelWordCount} 字 · 約 ${stats.estimatedReadMinutes} 分鐘$focusTag"
+                                val dndTag = if (isDoNotDisturbActive) " · 勿擾" else ""
+                                "$hwPrefix${stats.novelWordCount} 字 · 約 ${stats.estimatedReadMinutes} 分鐘$focusTag$dndTag"
                             } else {
                                 "空白工作區"
                             },
@@ -682,7 +702,7 @@ fun EditorScreen(
                                         candidateState = if (candidateState.isActive) {
                                             CandidatePaginationState()
                                         } else {
-                                            CandidatePaginationState(CandidatePaginationState.NOVEL_CJK_SYMBOLS)
+                                            CandidatePaginationState(CandidatePaginationState.DENSHO_MARKDOWN_AND_SYMBOLS)
                                         }
                                         true
                                     }
@@ -883,14 +903,14 @@ fun EditorScreen(
                                 .padding(horizontal = 5.dp, vertical = 2.dp)
                         )
                         Text(
-                            text = "符號",
+                            text = "電電MD",
                             color = palette.accent,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable {
-                                    candidateState = CandidatePaginationState(CandidatePaginationState.NOVEL_CJK_SYMBOLS)
+                                    candidateState = CandidatePaginationState(CandidatePaginationState.DENSHO_MARKDOWN_AND_SYMBOLS)
                                 }
                                 .padding(horizontal = 5.dp, vertical = 2.dp)
                         )

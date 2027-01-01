@@ -33,6 +33,7 @@ import com.typehush.writer.data.input.HardwareKeyboardMonitor
 import com.typehush.writer.data.input.HardwareKeyboardStatus
 import com.typehush.writer.data.input.ImeLanguageHelper
 import com.typehush.writer.data.input.SystemImeStatus
+import com.typehush.writer.data.system.DoNotDisturbController
 import com.typehush.writer.ui.MainUiState
 import com.typehush.writer.ui.MainViewModel
 import com.typehush.writer.ui.ai.AiAssistantSheet
@@ -51,7 +52,11 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
     private lateinit var hardwareKeyboardMonitor: HardwareKeyboardMonitor
+    private lateinit var doNotDisturbController: DoNotDisturbController
     private val systemImeStatus = MutableStateFlow(SystemImeStatus())
+    private val dndPolicyAccessGranted = MutableStateFlow(false)
+    private val isAppInForeground = MutableStateFlow(true)
+    private val isDoNotDisturbActive = MutableStateFlow(false)
     private var imeSettingsObserver: ContentObserver? = null
     private var wentToBackground: Boolean = false
 
@@ -63,13 +68,18 @@ class MainActivity : ComponentActivity() {
         hardwareKeyboardMonitor = HardwareKeyboardMonitor(applicationContext).also {
             it.start()
         }
+        doNotDisturbController = DoNotDisturbController(applicationContext)
         refreshSystemImeStatus()
+        refreshDndAccessState()
         registerImeSettingsObserver()
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             val hwStatus by hardwareKeyboardMonitor.status.collectAsStateWithLifecycle()
             val imeStatus by systemImeStatus.collectAsStateWithLifecycle()
+            val hasDndAccess by dndPolicyAccessGranted.collectAsStateWithLifecycle()
+            val appForeground by isAppInForeground.collectAsStateWithLifecycle()
+            val dndActive by isDoNotDisturbActive.collectAsStateWithLifecycle()
             val effectiveHwConnected = hwStatus.isConnected || state.settings.editor.forceHardwareKeyboardMode
             val palette = state.settings.editor.theme.toPalette()
 
@@ -84,6 +94,23 @@ class MainActivity : ComponentActivity() {
                     controller.hide(WindowInsetsCompat.Type.systemBars())
                 } else {
                     controller.show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+
+            // Optional user-controlled Android Do Not Disturb (default OFF; restores on app exit)
+            val isFocusModeActive = state.activeFilePath != null &&
+                !state.isPreviewMode &&
+                state.settings.editor.focusModeEnabled
+            val shouldSilenceNotifications = DoNotDisturbController.shouldEnableDoNotDisturb(
+                mode = state.settings.editor.doNotDisturbMode,
+                isFocusModeActive = isFocusModeActive,
+                isAppInForeground = appForeground
+            )
+            LaunchedEffect(shouldSilenceNotifications, hasDndAccess) {
+                isDoNotDisturbActive.value = if (hasDndAccess) {
+                    doNotDisturbController.applyDesiredState(shouldSilenceNotifications)
+                } else {
+                    false
                 }
             }
 
@@ -111,12 +138,17 @@ class MainActivity : ComponentActivity() {
                     systemImeStatus = imeStatus,
                     effectiveHardwareKeyboardConnected = effectiveHwConnected,
                     shouldSuppressVirtualKeyboard = suppressSoftIme,
+                    hasDndPolicyAccess = hasDndAccess,
+                    isDoNotDisturbActive = dndActive,
                     onRequestHideSoftKeyboard = ::hideSoftKeyboardSafely,
                     onOpenSystemImePicker = {
                         ImeLanguageHelper.showInputMethodPicker(this@MainActivity)
                     },
                     onOpenPhysicalKeyboardSettings = {
                         ImeLanguageHelper.openPhysicalKeyboardSettings(this@MainActivity)
+                    },
+                    onOpenDndPolicySettings = {
+                        doNotDisturbController.openPolicyAccessSettings()
                     }
                 )
             }
@@ -132,6 +164,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        isAppInForeground.value = true
         if (wentToBackground) {
             wentToBackground = false
             viewModel.onAppForegrounded()
@@ -142,6 +175,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         hardwareKeyboardMonitor.refresh()
         refreshSystemImeStatus()
+        refreshDndAccessState()
         viewModel.refreshInstallPermissionState()
     }
 
@@ -152,6 +186,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         wentToBackground = true
+        isAppInForeground.value = false
+        if (::doNotDisturbController.isInitialized) {
+            doNotDisturbController.restoreIfSilenced()
+            isDoNotDisturbActive.value = false
+        }
         super.onStop()
     }
 
@@ -159,6 +198,7 @@ class MainActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             refreshSystemImeStatus()
+            refreshDndAccessState()
         }
     }
 
@@ -170,12 +210,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         viewModel.flushLocalSaveImmediately()
+        if (::doNotDisturbController.isInitialized) {
+            doNotDisturbController.restoreIfSilenced()
+        }
         imeSettingsObserver?.let {
             runCatching { contentResolver.unregisterContentObserver(it) }
         }
         imeSettingsObserver = null
         hardwareKeyboardMonitor.stop()
         super.onDestroy()
+    }
+
+    private fun refreshDndAccessState() {
+        if (::doNotDisturbController.isInitialized) {
+            dndPolicyAccessGranted.value = doNotDisturbController.hasPolicyAccess()
+        }
     }
 
     private fun registerImeSettingsObserver() {
@@ -231,9 +280,12 @@ private fun TypeHushApp(
     systemImeStatus: SystemImeStatus,
     effectiveHardwareKeyboardConnected: Boolean,
     shouldSuppressVirtualKeyboard: Boolean,
+    hasDndPolicyAccess: Boolean,
+    isDoNotDisturbActive: Boolean,
     onRequestHideSoftKeyboard: () -> Unit,
     onOpenSystemImePicker: () -> Unit,
-    onOpenPhysicalKeyboardSettings: () -> Unit
+    onOpenPhysicalKeyboardSettings: () -> Unit,
+    onOpenDndPolicySettings: () -> Unit
 ) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -255,6 +307,7 @@ private fun TypeHushApp(
             initialTab = state.settingsInitialTab,
             hardwareKeyboardStatus = hardwareKeyboardStatus,
             systemImeStatus = systemImeStatus,
+            hasDndPolicyAccess = hasDndPolicyAccess,
             pendingCloudUploadCount = state.pendingCloudUploadCount,
             isTestingWebDav = state.isTestingWebDav,
             webDavTestResult = state.webDavTestResult,
@@ -265,6 +318,7 @@ private fun TypeHushApp(
             onUpdateEditor = viewModel::updateEditorSettings,
             onOpenSystemImePicker = onOpenSystemImePicker,
             onOpenPhysicalKeyboardSettings = onOpenPhysicalKeyboardSettings,
+            onOpenDndPolicySettings = onOpenDndPolicySettings,
             onUpdateWebDav = viewModel::updateWebDavConfig,
             onTestWebDav = viewModel::testWebDavConnection,
             onBrowseWebDavFolders = viewModel::openWebDavFolderBrowser,
@@ -341,6 +395,7 @@ private fun TypeHushApp(
                 isPreviewMode = state.isPreviewMode,
                 isHardwareKeyboardConnected = effectiveHardwareKeyboardConnected,
                 shouldSuppressVirtualKeyboard = shouldSuppressVirtualKeyboard,
+                isDoNotDisturbActive = isDoNotDisturbActive,
                 systemImeStatus = systemImeStatus,
                 canUndo = state.canUndo,
                 canRedo = state.canRedo,

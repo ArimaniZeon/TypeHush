@@ -18,6 +18,25 @@ enum class EditorFontFamily(val displayName: String) {
 }
 
 @Serializable
+enum class DoNotDisturbMode(
+    val displayName: String,
+    val description: String
+) {
+    OFF(
+        displayName = "關閉（預設）",
+        description = "不更動系統通知設定，照常接收 Android 系統通知"
+    ),
+    FOCUS_MODE_ONLY(
+        displayName = "僅在專注模式下開啟",
+        description = "開啟專注模式時自動靜音並阻擋系統通知與彈窗（保留鬧鐘），關閉專注模式或離開 App 時自動恢復"
+    ),
+    ALWAYS_IN_APP(
+        displayName = "寫作期間持續開啟",
+        description = "停留在 TypeHush 內即持續禁止系統通知與彈窗（保留鬧鐘），切換離開 App 時自動恢復"
+    )
+}
+
+@Serializable
 data class EditorSettings(
     val theme: ReaderTheme = ReaderTheme.WARM_PAPER,
     val fontFamily: EditorFontFamily = EditorFontFamily.SERIF,
@@ -28,6 +47,7 @@ data class EditorSettings(
     val typewriterMode: Boolean = true,
     val showWordCountInFullscreen: Boolean = true,
     val focusModeEnabled: Boolean = false,
+    val doNotDisturbMode: DoNotDisturbMode = DoNotDisturbMode.OFF,
     val hideVirtualKeyboardWithHardwareKeyboard: Boolean = true,
     val hardwareKeyboardCjkCandidateNav: Boolean = true,
     val forceHardwareKeyboardMode: Boolean = false

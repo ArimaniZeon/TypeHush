@@ -1,6 +1,7 @@
 package com.typehush.writer.ui.editor
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,9 +44,21 @@ sealed interface QuickToolbarAction {
     data class InsertText(val text: String) : QuickToolbarAction
     data class ToggleLinePrefix(val prefix: String) : QuickToolbarAction
     data object InsertIndentedParagraph : QuickToolbarAction
+    data object InsertDenshoRuby : QuickToolbarAction
+    data object InsertDenshoPageBreak : QuickToolbarAction
+    data object InsertDenshoFootnote : QuickToolbarAction
+    data class InsertDenshoPageNumber(val visible: Boolean) : QuickToolbarAction
+    data object InsertDenshoLink : QuickToolbarAction
+    data object InsertDenshoImage : QuickToolbarAction
+    data object InsertDenshoTable : QuickToolbarAction
     data class MoveCursor(val delta: Int) : QuickToolbarAction
     data object OpenAi : QuickToolbarAction
     data object HideKeyboard : QuickToolbarAction
+}
+
+private enum class QuickToolbarTab(val label: String) {
+    DENSHO_MD("電電MD"),
+    PUNCTUATION("標點")
 }
 
 @Composable
@@ -53,6 +70,7 @@ fun QuickWritingToolbar(
 ) {
     val palette = LocalTypeHushPalette.current
     val scrollState = rememberScrollState()
+    var activeTab by remember { mutableStateOf(QuickToolbarTab.DENSHO_MD) }
 
     Box(
         modifier = modifier
@@ -88,61 +106,152 @@ fun QuickWritingToolbar(
 
             ToolbarDivider()
 
-            // Novel-specific Chinese punctuation & paragraph indent
-            ToolbarTextChip(label = "縮排", highlight = true) {
-                onAction(QuickToolbarAction.InsertIndentedParagraph)
-            }
-            ToolbarTextChip(label = "「」") {
-                onAction(QuickToolbarAction.InsertPair("「", "」"))
-            }
-            ToolbarTextChip(label = "『』") {
-                onAction(QuickToolbarAction.InsertPair("『", "』"))
-            }
-            ToolbarTextChip(label = "……") {
-                onAction(QuickToolbarAction.InsertText("……"))
-            }
-            ToolbarTextChip(label = "——") {
-                onAction(QuickToolbarAction.InsertText("——"))
-            }
-            ToolbarTextChip(label = "，") {
-                onAction(QuickToolbarAction.InsertText("，"))
-            }
-            ToolbarTextChip(label = "。") {
-                onAction(QuickToolbarAction.InsertText("。"))
-            }
-            ToolbarTextChip(label = "！") {
-                onAction(QuickToolbarAction.InsertText("！"))
-            }
-            ToolbarTextChip(label = "？") {
-                onAction(QuickToolbarAction.InsertText("？"))
-            }
-            ToolbarTextChip(label = "、") {
-                onAction(QuickToolbarAction.InsertText("、"))
-            }
-            ToolbarTextChip(label = "《》") {
-                onAction(QuickToolbarAction.InsertPair("《", "》"))
+            // Quick switch between Denshochan Markdown (電電MD) and Chinese novel punctuation (標點)
+            QuickToolbarTab.entries.forEach { tab ->
+                val selected = activeTab == tab
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) palette.accentSoft else palette.surfaceElevated)
+                        .border(
+                            width = if (selected) 1.dp else 0.5.dp,
+                            color = if (selected) palette.accent else palette.divider,
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .clickable { activeTab = tab }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = tab.label,
+                        color = if (selected) palette.accent else palette.inkSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
             }
 
             ToolbarDivider()
 
-            // Markdown shortcuts
-            ToolbarTextChip(label = "H1") {
-                onAction(QuickToolbarAction.ToggleLinePrefix("# "))
-            }
-            ToolbarTextChip(label = "H2") {
-                onAction(QuickToolbarAction.ToggleLinePrefix("## "))
-            }
-            ToolbarTextChip(label = "B") {
-                onAction(QuickToolbarAction.InsertPair("**", "**"))
-            }
-            ToolbarTextChip(label = "I") {
-                onAction(QuickToolbarAction.InsertPair("*", "*"))
-            }
-            ToolbarTextChip(label = "引用") {
-                onAction(QuickToolbarAction.ToggleLinePrefix("> "))
-            }
-            ToolbarTextChip(label = "分隔") {
-                onAction(QuickToolbarAction.InsertText("\n---\n"))
+            when (activeTab) {
+                QuickToolbarTab.DENSHO_MD -> {
+                    // Denshochan Converter Markdown (DDmd) quick input palette
+                    ToolbarTextChip(label = "Ruby{}", highlight = true) {
+                        onAction(QuickToolbarAction.InsertDenshoRuby)
+                    }
+                    ToolbarTextChip(label = "^縱中橫^") {
+                        onAction(QuickToolbarAction.InsertPair("^", "^"))
+                    }
+                    ToolbarTextChip(label = "縮排") {
+                        onAction(QuickToolbarAction.InsertIndentedParagraph)
+                    }
+                    ToolbarTextChip(label = "「」") {
+                        onAction(QuickToolbarAction.InsertPair("「", "」"))
+                    }
+                    ToolbarTextChip(label = "H1") {
+                        onAction(QuickToolbarAction.ToggleLinePrefix("# "))
+                    }
+                    ToolbarTextChip(label = "H2") {
+                        onAction(QuickToolbarAction.ToggleLinePrefix("## "))
+                    }
+                    ToolbarTextChip(label = "H3") {
+                        onAction(QuickToolbarAction.ToggleLinePrefix("### "))
+                    }
+                    ToolbarTextChip(label = "粗體**") {
+                        onAction(QuickToolbarAction.InsertPair("**", "**"))
+                    }
+                    ToolbarTextChip(label = "斜體*") {
+                        onAction(QuickToolbarAction.InsertPair("*", "*"))
+                    }
+                    ToolbarTextChip(label = "換頁===", highlight = true) {
+                        onAction(QuickToolbarAction.InsertDenshoPageBreak)
+                    }
+                    ToolbarTextChip(label = "注釋[^]") {
+                        onAction(QuickToolbarAction.InsertDenshoFootnote)
+                    }
+                    ToolbarTextChip(label = "引用>") {
+                        onAction(QuickToolbarAction.ToggleLinePrefix("> "))
+                    }
+                    ToolbarTextChip(label = "列表-") {
+                        onAction(QuickToolbarAction.ToggleLinePrefix("- "))
+                    }
+                    ToolbarTextChip(label = "編號1.") {
+                        onAction(QuickToolbarAction.ToggleLinePrefix("1. "))
+                    }
+                    ToolbarTextChip(label = "圖片") {
+                        onAction(QuickToolbarAction.InsertDenshoImage)
+                    }
+                    ToolbarTextChip(label = "連結") {
+                        onAction(QuickToolbarAction.InsertDenshoLink)
+                    }
+                    ToolbarTextChip(label = "[%頁碼]") {
+                        onAction(QuickToolbarAction.InsertDenshoPageNumber(visible = false))
+                    }
+                    ToolbarTextChip(label = "[%%顯頁]") {
+                        onAction(QuickToolbarAction.InsertDenshoPageNumber(visible = true))
+                    }
+                    ToolbarTextChip(label = "定義:") {
+                        onAction(QuickToolbarAction.ToggleLinePrefix(": "))
+                    }
+                    ToolbarTextChip(label = "`程式`") {
+                        onAction(QuickToolbarAction.InsertPair("`", "`"))
+                    }
+                    ToolbarTextChip(label = "表格") {
+                        onAction(QuickToolbarAction.InsertDenshoTable)
+                    }
+                    ToolbarTextChip(label = "水平線") {
+                        onAction(QuickToolbarAction.InsertText("\n\n---\n\n"))
+                    }
+                }
+
+                QuickToolbarTab.PUNCTUATION -> {
+                    // Classic CJK novel punctuation & indentation
+                    ToolbarTextChip(label = "縮排", highlight = true) {
+                        onAction(QuickToolbarAction.InsertIndentedParagraph)
+                    }
+                    ToolbarTextChip(label = "「」") {
+                        onAction(QuickToolbarAction.InsertPair("「", "」"))
+                    }
+                    ToolbarTextChip(label = "『』") {
+                        onAction(QuickToolbarAction.InsertPair("『", "』"))
+                    }
+                    ToolbarTextChip(label = "《》") {
+                        onAction(QuickToolbarAction.InsertPair("《", "》"))
+                    }
+                    ToolbarTextChip(label = "……") {
+                        onAction(QuickToolbarAction.InsertText("……"))
+                    }
+                    ToolbarTextChip(label = "——") {
+                        onAction(QuickToolbarAction.InsertText("——"))
+                    }
+                    ToolbarTextChip(label = "，") {
+                        onAction(QuickToolbarAction.InsertText("，"))
+                    }
+                    ToolbarTextChip(label = "。") {
+                        onAction(QuickToolbarAction.InsertText("。"))
+                    }
+                    ToolbarTextChip(label = "！") {
+                        onAction(QuickToolbarAction.InsertText("！"))
+                    }
+                    ToolbarTextChip(label = "？") {
+                        onAction(QuickToolbarAction.InsertText("？"))
+                    }
+                    ToolbarTextChip(label = "、") {
+                        onAction(QuickToolbarAction.InsertText("、"))
+                    }
+                    ToolbarTextChip(label = "：") {
+                        onAction(QuickToolbarAction.InsertText("："))
+                    }
+                    ToolbarTextChip(label = "；") {
+                        onAction(QuickToolbarAction.InsertText("；"))
+                    }
+                    ToolbarTextChip(label = "（）") {
+                        onAction(QuickToolbarAction.InsertPair("（", "）"))
+                    }
+                    ToolbarTextChip(label = "【】") {
+                        onAction(QuickToolbarAction.InsertPair("【", "】"))
+                    }
+                }
             }
 
             ToolbarDivider()
@@ -185,13 +294,13 @@ private fun ToolbarTextChip(
             .clip(RoundedCornerShape(8.dp))
             .background(if (highlight) palette.accentSoft else palette.surfaceElevated)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 9.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             color = if (highlight) palette.accent else palette.inkPrimary,
-            fontSize = 14.sp,
+            fontSize = 13.sp,
             fontWeight = if (highlight) FontWeight.SemiBold else FontWeight.Medium
         )
     }

@@ -466,6 +466,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            QuickToolbarAction.InsertDenshoRuby -> {
+                applyEdit { text, start, end ->
+                    MarkdownFormatter.insertDenshoRuby(text, start, end)
+                }
+            }
+
+            QuickToolbarAction.InsertDenshoPageBreak -> {
+                applyEdit { text, start, end ->
+                    MarkdownFormatter.insertDenshoPageBreak(text, start, end)
+                }
+            }
+
+            QuickToolbarAction.InsertDenshoFootnote -> {
+                applyEdit { text, start, end ->
+                    MarkdownFormatter.insertDenshoFootnote(text, start, end)
+                }
+            }
+
+            is QuickToolbarAction.InsertDenshoPageNumber -> {
+                applyEdit { text, start, end ->
+                    MarkdownFormatter.insertDenshoPageNumber(text, start, end, action.visible)
+                }
+            }
+
+            QuickToolbarAction.InsertDenshoLink -> {
+                applyEdit { text, start, end ->
+                    MarkdownFormatter.insertDenshoLink(text, start, end)
+                }
+            }
+
+            QuickToolbarAction.InsertDenshoImage -> {
+                applyEdit { text, start, end ->
+                    MarkdownFormatter.insertDenshoImage(text, start, end)
+                }
+            }
+
+            QuickToolbarAction.InsertDenshoTable -> {
+                applyEdit { text, start, end ->
+                    MarkdownFormatter.insertDenshoTable(text, start, end)
+                }
+            }
+
             is QuickToolbarAction.MoveCursor -> {
                 val cur = _uiState.value.textFieldValue
                 val moved = MarkdownFormatter.moveCursor(cur.text, cur.selection.start, cur.selection.end, action.delta)

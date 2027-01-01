@@ -72,6 +72,7 @@ import com.typehush.writer.data.model.AiProfile
 import com.typehush.writer.data.model.AiProviderType
 import com.typehush.writer.data.model.AppSettings
 import com.typehush.writer.data.model.AppUpdateInfo
+import com.typehush.writer.data.model.DoNotDisturbMode
 import com.typehush.writer.data.model.EditorFontFamily
 import com.typehush.writer.data.model.EditorSettings
 import com.typehush.writer.data.model.OtaUpdateState
@@ -94,6 +95,7 @@ fun SettingsScreen(
     initialTab: Int = 0,
     hardwareKeyboardStatus: HardwareKeyboardStatus = HardwareKeyboardStatus(),
     systemImeStatus: SystemImeStatus = SystemImeStatus(),
+    hasDndPolicyAccess: Boolean = false,
     pendingCloudUploadCount: Int = 0,
     isTestingWebDav: Boolean,
     webDavTestResult: String?,
@@ -104,6 +106,7 @@ fun SettingsScreen(
     onUpdateEditor: (EditorSettings) -> Unit,
     onOpenSystemImePicker: () -> Unit = {},
     onOpenPhysicalKeyboardSettings: () -> Unit = {},
+    onOpenDndPolicySettings: () -> Unit = {},
     onUpdateWebDav: (WebDavConfig) -> Unit,
     onTestWebDav: (WebDavConfig) -> Unit,
     onBrowseWebDavFolders: (WebDavConfig) -> Unit,
@@ -181,9 +184,11 @@ fun SettingsScreen(
                 editor = settings.editor,
                 hardwareKeyboardStatus = hardwareKeyboardStatus,
                 systemImeStatus = systemImeStatus,
+                hasDndPolicyAccess = hasDndPolicyAccess,
                 onUpdate = onUpdateEditor,
                 onOpenSystemImePicker = onOpenSystemImePicker,
-                onOpenPhysicalKeyboardSettings = onOpenPhysicalKeyboardSettings
+                onOpenPhysicalKeyboardSettings = onOpenPhysicalKeyboardSettings,
+                onOpenDndPolicySettings = onOpenDndPolicySettings
             )
 
             1 -> WebDavSettingsTab(
@@ -228,9 +233,11 @@ private fun AppearanceSettingsTab(
     editor: EditorSettings,
     hardwareKeyboardStatus: HardwareKeyboardStatus,
     systemImeStatus: SystemImeStatus,
+    hasDndPolicyAccess: Boolean,
     onUpdate: (EditorSettings) -> Unit,
     onOpenSystemImePicker: () -> Unit,
-    onOpenPhysicalKeyboardSettings: () -> Unit
+    onOpenPhysicalKeyboardSettings: () -> Unit,
+    onOpenDndPolicySettings: () -> Unit
 ) {
     val palette = LocalTypeHushPalette.current
     Column(
@@ -343,6 +350,126 @@ private fun AppearanceSettingsTab(
             checked = editor.showWordCountInFullscreen,
             onCheckedChange = { onUpdate(editor.copy(showWordCountInFullscreen = it)) }
         )
+
+        HorizontalDivider(color = palette.divider)
+
+        SectionLabel("免 Android 系統通知打擾（勿擾模式）")
+
+        DoNotDisturbMode.entries.forEach { dndMode ->
+            val isSelected = editor.doNotDisturbMode == dndMode
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (isSelected) palette.accentSoft else palette.surfaceElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = if (isSelected) 1.5.dp else 0.8.dp,
+                        color = if (isSelected) palette.accent else palette.divider,
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .clickable {
+                        onUpdate(editor.copy(doNotDisturbMode = dndMode))
+                    }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(18.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = "已選擇",
+                                tint = palette.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .border(1.5.dp, palette.inkSecondary.copy(alpha = 0.5f), CircleShape)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = dndMode.displayName,
+                            color = palette.inkPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = dndMode.description,
+                            color = palette.inkSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        if (editor.doNotDisturbMode != DoNotDisturbMode.OFF) {
+            if (!hasDndPolicyAccess) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.accentSoft,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, palette.accent.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "⚠ 需要授權系統「勿擾權限」才能自動禁止通知",
+                            color = palette.accent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "授權後，TypeHush 僅會在您指定的寫作情境下暫時屏蔽系統通知與彈窗（保留鬧鐘），切出 App 時會自動恢復您原本的通知狀態。",
+                            color = palette.inkPrimary,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp
+                        )
+                        Button(
+                            onClick = onOpenDndPolicySettings,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("前往系統設定開啟 TypeHush 勿擾權限")
+                        }
+                    }
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.surfaceElevated,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.8.dp, palette.divider, RoundedCornerShape(10.dp))
+                ) {
+                    Text(
+                        text = "✓ 已取得系統勿擾權限（生效時禁止所有通知與彈窗、保留系統鬧鐘，離開 App 自動恢復）",
+                        color = palette.inkPrimary,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.padding(11.dp)
+                    )
+                }
+            }
+        }
 
         HorizontalDivider(color = palette.divider)
 
