@@ -1,5 +1,7 @@
 package com.typehush.writer
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -8,14 +10,17 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
@@ -23,7 +28,10 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -34,6 +42,8 @@ import com.typehush.writer.data.input.HardwareKeyboardStatus
 import com.typehush.writer.data.input.ImeLanguageHelper
 import com.typehush.writer.data.input.SystemImeStatus
 import com.typehush.writer.data.system.DoNotDisturbController
+import com.typehush.writer.domain.LoreExportFormat
+import com.typehush.writer.domain.LoreImportMode
 import com.typehush.writer.ui.MainUiState
 import com.typehush.writer.ui.MainViewModel
 import com.typehush.writer.ui.ai.AiAssistantSheet
@@ -45,8 +55,10 @@ import com.typehush.writer.ui.editor.EditorScreen
 import com.typehush.writer.ui.settings.SettingsScreen
 import com.typehush.writer.ui.theme.TypeHushTheme
 import com.typehush.writer.ui.theme.toPalette
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -83,12 +95,18 @@ class MainActivity : ComponentActivity() {
             val effectiveHwConnected = hwStatus.isConnected || state.settings.editor.forceHardwareKeyboardMode
             val palette = state.settings.editor.theme.toPalette()
 
-            // Synchronize Android system bars (Immersive Fullscreen + Light/Dark status icons)
-            LaunchedEffect(state.isFullscreen, palette.isDark) {
+            val isFocusModeActive = state.activeFilePath != null &&
+                !state.isPreviewMode &&
+                state.settings.editor.focusModeEnabled
+            val isPomeraDedicatedFocus = isFocusModeActive && state.settings.editor.pomeraFocusMachineMode
+            val immersiveActive = state.isFullscreen || isPomeraDedicatedFocus
+
+            // Synchronize Android system bars (Immersive Fullscreen + Pomera Dedicated Focus Mode)
+            LaunchedEffect(immersiveActive, palette.isDark) {
                 val controller = WindowInsetsControllerCompat(window, window.decorView)
                 controller.isAppearanceLightStatusBars = !palette.isDark
                 controller.isAppearanceLightNavigationBars = !palette.isDark
-                if (state.isFullscreen) {
+                if (immersiveActive) {
                     controller.systemBarsBehavior =
                         WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                     controller.hide(WindowInsetsCompat.Type.systemBars())
@@ -97,10 +115,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Keep screen awake like a dedicated Pomera DM250 writing machine during Pomera Focus Mode
+            LaunchedEffect(isPomeraDedicatedFocus) {
+                if (isPomeraDedicatedFocus) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+
             // Optional user-controlled Android Do Not Disturb (default OFF; restores on app exit)
-            val isFocusModeActive = state.activeFilePath != null &&
-                !state.isPreviewMode &&
-                state.settings.editor.focusModeEnabled
             val shouldSilenceNotifications = DoNotDisturbController.shouldEnableDoNotDisturb(
                 mode = state.settings.editor.doNotDisturbMode,
                 isFocusModeActive = isFocusModeActive,
@@ -291,6 +315,57 @@ private fun TypeHushApp(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
+    var pendingExportFormat by remember { mutableStateOf<LoreExportFormat?>(null) }
+    var pendingImportMode by remember { mutableStateOf(LoreImportMode.OVERWRITE) }
+
+    val exportDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { uri ->
+        val format = pendingExportFormat
+        pendingExportFormat = null
+        if (uri != null && format != null) {
+            scope.launch {
+                runCatching {
+                    val (fileName, content) = viewModel.buildLoreExportPayload(format)
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(content.toByteArray(Charsets.UTF_8))
+                        } ?: error("無法開啟寫入串流")
+                    }
+                    viewModel.showTransientStatus("已匯出：$fileName")
+                }.onFailure { err ->
+                    viewModel.showTransientStatus("匯出失敗：${err.message ?: "未知錯誤"}")
+                }
+            }
+        }
+    }
+
+    val importDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val mode = pendingImportMode
+            scope.launch {
+                runCatching {
+                    val (displayName, content) = withContext(Dispatchers.IO) {
+                        val name = resolveUriDisplayName(context, uri)
+                        val text = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                            it.readText()
+                        } ?: error("無法讀取檔案")
+                        name to text
+                    }
+                    viewModel.importLoreText(
+                        rawContent = content,
+                        fallbackFileName = displayName,
+                        mode = mode
+                    )
+                }.onFailure { err ->
+                    viewModel.showTransientStatus("讀取檔案失敗：${err.message ?: "未知錯誤"}")
+                }
+            }
+        }
+    }
+
     val openExternalUrl: (String) -> Unit = { url ->
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
@@ -299,6 +374,11 @@ private fun TypeHushApp(
             context.startActivity(intent)
         }
     }
+
+    val isPomeraDedicatedFocus = state.activeFilePath != null &&
+        !state.isPreviewMode &&
+        state.settings.editor.focusModeEnabled &&
+        state.settings.editor.pomeraFocusMachineMode
 
     if (state.showSettings) {
         BackHandler { viewModel.closeSettings() }
@@ -336,14 +416,18 @@ private fun TypeHushApp(
             onClearIgnoredVersion = viewModel::clearIgnoredUpdateVersion
         )
     } else {
-        // Press Back to exit Fullscreen Focus Mode naturally
-        BackHandler(enabled = state.isFullscreen) {
-            viewModel.toggleFullscreen()
+        // Press Back to exit Fullscreen or Pomera Dedicated Focus Mode naturally
+        BackHandler(enabled = state.isFullscreen || isPomeraDedicatedFocus) {
+            if (isPomeraDedicatedFocus) {
+                viewModel.toggleFocusMode()
+            } else {
+                viewModel.toggleFullscreen()
+            }
         }
 
         ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = !state.isFullscreen,
+            gesturesEnabled = !state.isFullscreen && !isPomeraDedicatedFocus,
             drawerContent = {
                 ChapterTreeDrawer(
                     tree = state.tree,
@@ -387,12 +471,20 @@ private fun TypeHushApp(
         ) {
             EditorScreen(
                 chapterTitle = state.activeFileName,
+                activeFilePath = state.activeFilePath,
                 hasActiveFile = state.activeFilePath != null,
                 textFieldValue = state.textFieldValue,
                 stats = state.stats,
+                dailyWritingSummary = state.dailyWritingSummary,
+                allWorkspaceFiles = state.allWorkspaceFiles,
                 editorSettings = state.settings.editor,
                 isFullscreen = state.isFullscreen,
                 isPreviewMode = state.isPreviewMode,
+                isSplitScreenOpen = state.isSplitScreenOpen,
+                splitPaneFilePath = state.splitPaneFilePath,
+                splitPaneTextFieldValue = state.splitPaneTextFieldValue,
+                splitPaneStats = state.splitPaneStats,
+                splitPaneHasUnsavedChanges = state.splitPaneHasUnsavedChanges,
                 isHardwareKeyboardConnected = effectiveHardwareKeyboardConnected,
                 shouldSuppressVirtualKeyboard = shouldSuppressVirtualKeyboard,
                 isDoNotDisturbActive = isDoNotDisturbActive,
@@ -405,10 +497,55 @@ private fun TypeHushApp(
                 onToolbarAction = viewModel::handleToolbarAction,
                 onOpenDrawer = { scope.launch { drawerState.open() } },
                 onCreateFirstChapter = { title -> viewModel.createChapter(null, title) },
+                onOpenFile = { path -> viewModel.openFile(path) },
                 onOpenWebDavSettings = { viewModel.openSettings(initialTab = 1) },
                 onToggleFocusMode = viewModel::toggleFocusMode,
                 onToggleFullscreen = viewModel::toggleFullscreen,
                 onTogglePreview = viewModel::togglePreviewMode,
+                onToggleSplitScreen = viewModel::toggleSplitScreen,
+                onCloseSplitScreen = viewModel::closeSplitScreen,
+                onSelectSplitLoreCategory = viewModel::openLoreCategoryInSplitPane,
+                onSelectSplitFile = viewModel::openFileInSplitPane,
+                onSplitPaneValueChange = viewModel::onSplitPaneValueChange,
+                onUpdateDailyWordGoal = viewModel::updateDailyWordGoal,
+                onExportLoreToFile = { format ->
+                    scope.launch {
+                        val (suggestedName, _) = viewModel.buildLoreExportPayload(format)
+                        pendingExportFormat = format
+                        exportDocumentLauncher.launch(suggestedName)
+                    }
+                },
+                onCopyLoreExportToClipboard = { format ->
+                    scope.launch {
+                        runCatching {
+                            val (label, payload) = viewModel.buildLoreExportPayload(format)
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            clipboard?.setPrimaryClip(ClipData.newPlainText(label, payload))
+                            viewModel.showTransientStatus("已複製到剪貼簿（共 ${payload.length} 字元）")
+                        }.onFailure { err ->
+                            viewModel.showTransientStatus("複製失敗：${err.message ?: "未知錯誤"}")
+                        }
+                    }
+                },
+                onImportLoreFromFile = { mode ->
+                    pendingImportMode = mode
+                    importDocumentLauncher.launch(
+                        arrayOf("text/*", "application/json", "application/octet-stream", "*/*")
+                    )
+                },
+                onImportLoreFromClipboard = { mode ->
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val clipText = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                    if (clipText.isBlank()) {
+                        viewModel.showTransientStatus("剪貼簿目前為空白")
+                    } else {
+                        viewModel.importLoreText(
+                            rawContent = clipText,
+                            fallbackFileName = null,
+                            mode = mode
+                        )
+                    }
+                },
                 onOpenAiAssistant = viewModel::openAiSheet,
                 onTriggerSync = { viewModel.syncAllWebDav(silent = false) },
                 onOpenSettings = { viewModel.openSettings(0) },
@@ -481,4 +618,17 @@ private fun TypeHushApp(
             onDismiss = viewModel::dismissUpdateDialog
         )
     }
+}
+
+private fun resolveUriDisplayName(context: Context, uri: Uri): String? {
+    return runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) cursor.getString(idx) else null
+            } else {
+                null
+            }
+        }
+    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
 }

@@ -7,6 +7,26 @@
 
 ---
 
+## [v0.11.0] - 2027-01-01
+
+### 新增功能（Pomera DM250 沉浸式專用機體驗）
+- **專注模式升級為 Pomera 專用機模式（Pomera Dedicated Machine Mode）**：
+  - 新增高對比 **「Pomera 墨黑」** 專用機配色主題（[`TypeHushTheme.kt`](app/src/main/java/com/typehush/writer/ui/theme/TypeHushTheme.kt)），於「設定 → 外觀」可一鍵切換。
+  - 啟用專注模式時（可於「設定 → 外觀」自由開關 **「專注模式啟用 Pomera 專用機介面」**，預設開啟），自動隱藏頂欄與 Android 系統列、鎖定螢幕常亮（`FLAG_KEEP_SCREEN_ON`），搭配既有 GPU 移軸三行聚焦高斯模糊，並於最底部顯示經典 Pomera DM250 單行等寬狀態列（[`PomeraDedicatedStatusBar`](app/src/main/java/com/typehush/writer/ui/editor/PomeraOverlays.kt)）：即時呈現章節名稱、本篇字數、今日進度、游標行列（`L:C`）、勿擾標記、時鐘與電量。
+- **雙畫面分割（2 畫面編輯）＋人物設定等資料匯入／匯出（支援外部 AI 整理整部小說）**：
+  - 導入自適應雙畫面分割（[`SplitReferencePane`](app/src/main/java/com/typehush/writer/ui/editor/SplitReferencePane.kt)）：橫屏／平板自動左右並排（主稿 58% / 設定集 42%），直屏手機自動上下分割（設定集 38% / 主稿 62%），點選頂欄分割圖示或按 `Ctrl+\` / `Alt+V` 一鍵開關。
+  - 內建 `_設定集/` 四大分頁模板（**人物設定**、**劇情大綱**、**世界觀設定**、**伏筆與時間線**），皆以標準 `.md` 儲存並支援 WebDAV 同步，亦可透過下拉選單開啟書庫內任意章節並排對照編輯。
+  - 內建 **「設定集與全書 AI 整理匯入／匯出」**（[`NovelLoreTransferHelper`](app/src/main/java/com/typehush/writer/domain/NovelLoreTransferHelper.kt)、[`NovelLoreTransferDialog`](app/src/main/java/com/typehush/writer/ui/editor/SplitReferencePane.kt)）：
+    - **匯出**：支援一鍵存檔或複製剪貼簿——包含 **「全書＋設定集 AI 整理包 (.md)」**（自動附上給 ChatGPT／Claude／Gemini 的整理與抓吃書 Prompt 與回寫標記）、**「僅匯出設定集 (.md)」** 與 **「結構化設定集封包 (.json)」**。
+    - **匯入**：支援透過系統檔案選擇器（SAF，無須額外儲存權限）或直接從剪貼簿匯入 `.json` 封包、含 `<!-- TYPEHUSH_LORE: ... -->` 分段標記的 AI 回覆 Markdown，以及任意 `.md`／`.txt` 檔案，並可選擇「覆蓋同名設定檔」或「附加至文末」。
+- **全鍵盤流操作（Keyboard-First）與今日字數統計**：
+  - 新增 **Pomera 全鍵盤指令面板（`Ctrl+K` / `Alt+M` / `F1`）**（[`KeyboardCommandPaletteDialog`](app/src/main/java/com/typehush/writer/ui/editor/PomeraOverlays.kt)），支援關鍵字篩選、`↑`/`↓` 選擇、`Enter` 執行與 `1–9` 數字直選。
+  - 新增 **快速章節／設定檔切換器（`Ctrl+P` / `Alt+O`）**（[`QuickFileSwitcherDialog`](app/src/main/java/com/typehush/writer/ui/editor/PomeraOverlays.kt)），按 `Enter` 在主稿開啟、`Shift+Enter` 在分割畫面開啟。
+  - 補齊全鍵盤流快捷鍵：`Alt+W`／`Ctrl+Shift+\` 切換主稿與分割畫面焦點、`Ctrl+Shift+E` 匯入匯出、`Ctrl+Shift+W` 今日字數統計、`Ctrl+B` 書庫、`Ctrl+N` 新章節、`Ctrl+Shift+P` 預覽、`Ctrl+J` AI 助手、`Ctrl+,` 設定、`Esc` 退出覆蓋層／專注／全屏，並於設定頁附完整快捷鍵一覽。
+  - 新增 **今日字數統計與目標追蹤**（[`DailyWordCountTracker`](app/src/main/java/com/typehush/writer/domain/DailyWordCountTracker.kt)、[`DailyWordStatsDialog`](app/src/main/java/com/typehush/writer/ui/editor/PomeraOverlays.kt)）：即時統計今日淨增字數與累計寫入字數、連續寫作天數（Streak）、自訂每日目標（預設 2,000 字）與近 7 日碼字柱狀圖，並同步顯示於編輯頁頂欄、全屏浮動膠囊與 Pomera 底部狀態列。
+
+---
+
 ## [v0.10.0] - 2027-01-01
 
 ### 新增功能

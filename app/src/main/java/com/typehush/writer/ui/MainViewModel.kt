@@ -30,7 +30,14 @@ import com.typehush.writer.data.update.ApkInstaller
 import com.typehush.writer.data.update.GitHubUpdateService
 import com.typehush.writer.data.webdav.WebDavClient
 import com.typehush.writer.data.webdav.WebDavSyncEngine
+import com.typehush.writer.domain.DailyWordCountTracker
+import com.typehush.writer.domain.DailyWritingSummary
+import com.typehush.writer.domain.LoreBundleEntry
+import com.typehush.writer.domain.LoreCategory
+import com.typehush.writer.domain.LoreExportFormat
+import com.typehush.writer.domain.LoreImportMode
 import com.typehush.writer.domain.MarkdownFormatter
+import com.typehush.writer.domain.NovelLoreTransferHelper
 import com.typehush.writer.domain.NovelTextStats
 import com.typehush.writer.domain.TextEditResult
 import com.typehush.writer.domain.TextSnapshot
@@ -61,6 +68,11 @@ data class MainUiState(
     val stats: NovelTextStats = TextStatistics.compute(""),
     val isFullscreen: Boolean = false,
     val isPreviewMode: Boolean = false,
+    val isSplitScreenOpen: Boolean = false,
+    val splitPaneFilePath: String? = null,
+    val splitPaneTextFieldValue: TextFieldValue = TextFieldValue(""),
+    val splitPaneHasUnsavedChanges: Boolean = false,
+    val splitPaneStats: NovelTextStats = TextStatistics.compute(""),
     val showSettings: Boolean = false,
     val settingsInitialTab: Int = 0,
     val showAiSheet: Boolean = false,
@@ -88,6 +100,18 @@ data class MainUiState(
     val activeFileName: String
         get() = activeFilePath?.substringAfterLast('/') ?: ""
 
+    val splitPaneFileName: String
+        get() = splitPaneFilePath?.substringAfterLast('/') ?: ""
+
+    val dailyWritingSummary: DailyWritingSummary
+        get() = DailyWordCountTracker.summarize(
+            history = settings.dailyWritingHistory,
+            dailyGoal = settings.editor.dailyWordGoal
+        )
+
+    val allWorkspaceFiles: List<NovelNode>
+        get() = flattenFiles(tree)
+
     val selectedText: String
         get() {
             val sel = textFieldValue.selection
@@ -105,7 +129,7 @@ data class MainUiState(
             !settings.webDav.enabled -> TopSyncIndicator.DISABLED
             isSyncing -> TopSyncIndicator.SYNCING
             conflicts.isNotEmpty() -> TopSyncIndicator.CONFLICT
-            hasUnsavedChanges || pendingCloudUploadCount > 0 -> TopSyncIndicator.UNSAVED
+            hasUnsavedChanges || splitPaneHasUnsavedChanges || pendingCloudUploadCount > 0 -> TopSyncIndicator.UNSAVED
             else -> TopSyncIndicator.SYNCED
         }
 
@@ -119,6 +143,18 @@ data class MainUiState(
             }
         }
         return total
+    }
+
+    private fun flattenFiles(nodes: List<NovelNode>): List<NovelNode> {
+        val result = mutableListOf<NovelNode>()
+        for (node in nodes) {
+            if (node.isDirectory) {
+                result.addAll(flattenFiles(node.children))
+            } else {
+                result.add(node)
+            }
+        }
+        return result
     }
 }
 
@@ -137,6 +173,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private var autoSaveJob: Job? = null
+    private var splitAutoSaveJob: Job? = null
+    private var dailyStatsPersistJob: Job? = null
     private var autoSyncJob: Job? = null
     private var periodicSyncJob: Job? = null
     private var activePeriodicScheduleKey: String? = null
@@ -152,6 +190,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var activeBrowserConfig: WebDavConfig? = null
 
     private val timeFormatter = SimpleDateFormat("HH:mm", Locale.getDefault())
+    private val exportStampFormatter = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
 
     init {
         viewModelScope.launch {
@@ -289,17 +328,328 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val textChanged = finalValue.text != previous.text
+        val newStats = if (textChanged) TextStatistics.compute(finalValue.text) else currentState.stats
+        val wordDelta = if (textChanged) newStats.novelWordCount - currentState.stats.novelWordCount else 0
+        val sameSplitFile = textChanged &&
+            currentState.isSplitScreenOpen &&
+            currentState.activeFilePath != null &&
+            currentState.activeFilePath == currentState.splitPaneFilePath
+
         _uiState.update {
             it.copy(
                 textFieldValue = finalValue,
-                stats = if (textChanged) TextStatistics.compute(finalValue.text) else it.stats,
-                hasUnsavedChanges = it.hasUnsavedChanges || textChanged
+                stats = newStats,
+                hasUnsavedChanges = it.hasUnsavedChanges || textChanged,
+                splitPaneTextFieldValue = if (sameSplitFile) {
+                    val safePos = it.splitPaneTextFieldValue.selection.end.coerceIn(0, finalValue.text.length)
+                    TextFieldValue(finalValue.text, TextRange(safePos))
+                } else {
+                    it.splitPaneTextFieldValue
+                },
+                splitPaneStats = if (sameSplitFile) newStats else it.splitPaneStats
             )
         }
 
         if (textChanged) {
+            recordWordDelta(wordDelta)
             scheduleUndoSnapshot(finalValue)
             scheduleAutoSaveAndSync()
+        }
+    }
+
+    private fun recordWordDelta(deltaWords: Int) {
+        if (deltaWords == 0) return
+        val updatedHistory = DailyWordCountTracker.recordDelta(
+            history = _uiState.value.settings.dailyWritingHistory,
+            deltaWords = deltaWords
+        )
+        _uiState.update { state ->
+            state.copy(
+                settings = state.settings.copy(dailyWritingHistory = updatedHistory)
+            )
+        }
+        dailyStatsPersistJob?.cancel()
+        dailyStatsPersistJob = viewModelScope.launch {
+            delay(1200)
+            val snapshot = _uiState.value.settings.dailyWritingHistory
+            settingsRepo.updateSettings { it.copy(dailyWritingHistory = snapshot) }
+        }
+    }
+
+    fun updateDailyWordGoal(goal: Int) {
+        val safeGoal = goal.coerceIn(DailyWordCountTracker.MIN_DAILY_GOAL, DailyWordCountTracker.MAX_DAILY_GOAL)
+        val updatedEditor = _uiState.value.settings.editor.copy(dailyWordGoal = safeGoal)
+        _uiState.update { it.copy(settings = it.settings.copy(editor = updatedEditor)) }
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(editor = updatedEditor) }
+        }
+        showTransientStatus("每日寫作目標已設為 $safeGoal 字")
+    }
+
+    // --- Pomera DM250 Split-Screen & Lore Export/Import ---
+
+    fun toggleSplitScreen() {
+        val current = _uiState.value
+        if (current.isSplitScreenOpen) {
+            closeSplitScreen()
+        } else {
+            viewModelScope.launch {
+                val existingSplitPath = current.splitPaneFilePath
+                val rememberedPath = current.settings.lastSplitPaneFilePath
+                when {
+                    !existingSplitPath.isNullOrBlank() && localRepo.fileExists(existingSplitPath) -> {
+                        openFileInSplitPane(existingSplitPath)
+                    }
+                    !rememberedPath.isNullOrBlank() && localRepo.fileExists(rememberedPath) -> {
+                        openFileInSplitPane(rememberedPath)
+                    }
+                    else -> {
+                        openLoreCategoryInSplitPane(LoreCategory.CHARACTERS)
+                    }
+                }
+            }
+        }
+    }
+
+    fun closeSplitScreen() {
+        viewModelScope.launch {
+            flushSplitPaneSaveNow()
+            _uiState.update { it.copy(isSplitScreenOpen = false) }
+        }
+    }
+
+    fun openLoreCategoryInSplitPane(category: LoreCategory) {
+        viewModelScope.launch {
+            flushSplitPaneSaveNow()
+            val targetPath = category.relativePath
+            if (!localRepo.fileExists(targetPath)) {
+                localRepo.writeFile(targetPath, category.defaultTemplate)
+            }
+            val content = localRepo.readFile(targetPath)
+            val tree = localRepo.loadTree()
+            _uiState.update {
+                it.copy(
+                    tree = tree,
+                    isSplitScreenOpen = true,
+                    splitPaneFilePath = targetPath,
+                    splitPaneTextFieldValue = TextFieldValue(content, TextRange(content.length)),
+                    splitPaneStats = TextStatistics.compute(content),
+                    splitPaneHasUnsavedChanges = false
+                )
+            }
+            settingsRepo.updateSettings { it.copy(lastSplitPaneFilePath = targetPath) }
+        }
+    }
+
+    fun openFileInSplitPane(relativePath: String) {
+        viewModelScope.launch {
+            flushSplitPaneSaveNow()
+            val content = if (relativePath == _uiState.value.activeFilePath) {
+                _uiState.value.textFieldValue.text
+            } else {
+                localRepo.readFile(relativePath)
+            }
+            _uiState.update {
+                it.copy(
+                    isSplitScreenOpen = true,
+                    splitPaneFilePath = relativePath,
+                    splitPaneTextFieldValue = TextFieldValue(content, TextRange(content.length)),
+                    splitPaneStats = TextStatistics.compute(content),
+                    splitPaneHasUnsavedChanges = false
+                )
+            }
+            settingsRepo.updateSettings { it.copy(lastSplitPaneFilePath = relativePath) }
+        }
+    }
+
+    fun onSplitPaneValueChange(incoming: TextFieldValue) {
+        val currentState = _uiState.value
+        val previous = currentState.splitPaneTextFieldValue
+        val textChanged = incoming.text != previous.text
+        val newStats = if (textChanged) TextStatistics.compute(incoming.text) else currentState.splitPaneStats
+        val wordDelta = if (textChanged) newStats.novelWordCount - currentState.splitPaneStats.novelWordCount else 0
+        val sameAsMain = textChanged &&
+            currentState.splitPaneFilePath != null &&
+            currentState.splitPaneFilePath == currentState.activeFilePath
+
+        _uiState.update {
+            it.copy(
+                splitPaneTextFieldValue = incoming,
+                splitPaneStats = newStats,
+                splitPaneHasUnsavedChanges = it.splitPaneHasUnsavedChanges || textChanged,
+                textFieldValue = if (sameAsMain) {
+                    val safePos = it.textFieldValue.selection.end.coerceIn(0, incoming.text.length)
+                    TextFieldValue(incoming.text, TextRange(safePos))
+                } else {
+                    it.textFieldValue
+                },
+                stats = if (sameAsMain) newStats else it.stats,
+                hasUnsavedChanges = it.hasUnsavedChanges || sameAsMain
+            )
+        }
+
+        if (textChanged) {
+            recordWordDelta(wordDelta)
+            splitAutoSaveJob?.cancel()
+            splitAutoSaveJob = viewModelScope.launch {
+                delay(650)
+                flushSplitPaneSaveNow()
+            }
+        }
+    }
+
+    private suspend fun flushSplitPaneSaveNow() {
+        val state = _uiState.value
+        val splitPath = state.splitPaneFilePath ?: return
+        if (!state.splitPaneHasUnsavedChanges) return
+        localRepo.writeFile(splitPath, state.splitPaneTextFieldValue.text)
+        val refreshedTree = localRepo.loadTree()
+        _uiState.update {
+            it.copy(
+                tree = refreshedTree,
+                splitPaneHasUnsavedChanges = false
+            )
+        }
+    }
+
+    /**
+     * Builds the suggested filename and full payload for exporting novel lore sheets or
+     * packaging the entire novel + lore sheets for external AI organization.
+     */
+    suspend fun buildLoreExportPayload(format: LoreExportFormat): Pair<String, String> {
+        flushSaveNow()
+        flushSplitPaneSaveNow()
+        val allFiles = localRepo.listAllMarkdownFiles()
+        val loreEntries = mutableListOf<LoreBundleEntry>()
+        val chapterEntries = mutableListOf<LoreBundleEntry>()
+
+        for (node in allFiles) {
+            val content = when (node.relativePath) {
+                _uiState.value.activeFilePath -> _uiState.value.textFieldValue.text
+                _uiState.value.splitPaneFilePath -> _uiState.value.splitPaneTextFieldValue.text
+                else -> localRepo.readFile(node.relativePath)
+            }
+            val entry = LoreBundleEntry(
+                relativePath = node.relativePath,
+                title = node.name.removeSuffix(".md").removeSuffix(".txt"),
+                content = content
+            )
+            if (NovelLoreTransferHelper.isLorePath(node.relativePath)) {
+                loreEntries.add(entry)
+            } else {
+                chapterEntries.add(entry)
+            }
+        }
+
+        val now = Date()
+        val exportedAt = exportStampFormatter.format(now)
+        val dateTag = SimpleDateFormat("yyyyMMdd", Locale.US).format(now)
+
+        return when (format) {
+            LoreExportFormat.AI_NOVEL_ORGANIZER_PACKAGE -> {
+                "TypeHush_全書AI整理包_$dateTag.md" to NovelLoreTransferHelper.buildAiNovelOrganizerPackage(
+                    loreEntries = loreEntries,
+                    chapterEntries = chapterEntries,
+                    exportedAt = exportedAt
+                )
+            }
+            LoreExportFormat.LORE_MARKDOWN -> {
+                "TypeHush_小說設定集_$dateTag.md" to NovelLoreTransferHelper.buildLoreMarkdownBundle(
+                    entries = loreEntries,
+                    exportedAt = exportedAt
+                )
+            }
+            LoreExportFormat.LORE_JSON -> {
+                "TypeHush_小說設定集_$dateTag.json" to NovelLoreTransferHelper.buildLoreJsonBundle(
+                    entries = loreEntries,
+                    exportedAt = exportedAt
+                )
+            }
+        }
+    }
+
+    /**
+     * Imports lore sheets from a local file or clipboard (supports TypeHush JSON bundles,
+     * multi-section AI-returned Markdown with `<!-- TYPEHUSH_LORE: ... -->` markers, or plain `.md`/`.txt`).
+     */
+    fun importLoreText(
+        rawContent: String,
+        fallbackFileName: String? = null,
+        mode: LoreImportMode = LoreImportMode.OVERWRITE
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                flushSplitPaneSaveNow()
+                val currentSplit = _uiState.value.splitPaneFilePath
+                val fallbackPath = when {
+                    !fallbackFileName.isNullOrBlank() ->
+                        "${NovelLoreTransferHelper.LORE_FOLDER_NAME}/${fallbackFileName.substringAfterLast('/')}"
+                    !currentSplit.isNullOrBlank() && NovelLoreTransferHelper.isLorePath(currentSplit) ->
+                        currentSplit
+                    else ->
+                        LoreCategory.CHARACTERS.relativePath
+                }
+
+                val parsed = NovelLoreTransferHelper.parseImportContent(
+                    rawContent = rawContent,
+                    fallbackRelativePath = fallbackPath
+                )
+                require(parsed.entries.isNotEmpty()) { "匯入內容為空白，未寫入任何資料" }
+
+                var firstWrittenPath: String? = null
+                for (entry in parsed.entries) {
+                    val targetPath = entry.relativePath
+                    val finalContent = if (mode == LoreImportMode.APPEND && localRepo.fileExists(targetPath)) {
+                        val existing = localRepo.readFile(targetPath).trimEnd()
+                        if (existing.isEmpty()) entry.content else "$existing\n\n${entry.content}"
+                    } else {
+                        entry.content
+                    }
+                    localRepo.writeFile(targetPath, finalContent)
+                    if (firstWrittenPath == null) firstWrittenPath = targetPath
+                }
+
+                val tree = localRepo.loadTree()
+                val openPath = when {
+                    currentSplit != null && parsed.entries.any { it.relativePath == currentSplit } -> currentSplit
+                    else -> firstWrittenPath ?: LoreCategory.CHARACTERS.relativePath
+                }
+                val openContent = localRepo.readFile(openPath)
+
+                // If the main editor happens to have the same file open, sync it too
+                val mainPath = _uiState.value.activeFilePath
+                val mainUpdatedContent = if (mainPath != null && parsed.entries.any { it.relativePath == mainPath }) {
+                    localRepo.readFile(mainPath)
+                } else {
+                    null
+                }
+
+                _uiState.update { state ->
+                    state.copy(
+                        tree = tree,
+                        isSplitScreenOpen = true,
+                        splitPaneFilePath = openPath,
+                        splitPaneTextFieldValue = TextFieldValue(openContent, TextRange(openContent.length)),
+                        splitPaneStats = TextStatistics.compute(openContent),
+                        splitPaneHasUnsavedChanges = false,
+                        textFieldValue = if (mainUpdatedContent != null) {
+                            TextFieldValue(mainUpdatedContent, TextRange(mainUpdatedContent.length))
+                        } else {
+                            state.textFieldValue
+                        },
+                        stats = if (mainUpdatedContent != null) {
+                            TextStatistics.compute(mainUpdatedContent)
+                        } else {
+                            state.stats
+                        }
+                    )
+                }
+                settingsRepo.updateSettings { it.copy(lastSplitPaneFilePath = openPath) }
+                val modeTag = if (mode == LoreImportMode.APPEND) "附加" else "覆蓋"
+                showTransientStatus("已匯入 ${parsed.entries.size} 份設定檔（$modeTag）")
+            }.onFailure { err ->
+                showTransientStatus("匯入失敗：${err.message ?: "格式錯誤"}")
+            }
         }
     }
 
@@ -381,6 +731,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     break
                 }
                 flushSaveNow()
+                flushSplitPaneSaveNow()
                 val pendingPaths = localRepo.listPendingUploadPaths()
                 if (pendingPaths.isNotEmpty() && !_uiState.value.isSyncing) {
                     pushPendingFilesToWebDav(latestConfig, pendingPaths)
@@ -391,14 +742,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun flushSaveNow() {
         val state = _uiState.value
-        val path = state.activeFilePath ?: return
-        if (!state.hasUnsavedChanges) return
-        localRepo.writeFile(path, state.textFieldValue.text)
+        var wroteAny = false
+        val path = state.activeFilePath
+        if (path != null && state.hasUnsavedChanges) {
+            localRepo.writeFile(path, state.textFieldValue.text)
+            wroteAny = true
+        }
+        val splitPath = state.splitPaneFilePath
+        if (splitPath != null && state.splitPaneHasUnsavedChanges && splitPath != path) {
+            localRepo.writeFile(splitPath, state.splitPaneTextFieldValue.text)
+            wroteAny = true
+        }
+        if (!wroteAny) return
         val refreshedTree = localRepo.loadTree()
         _uiState.update {
             it.copy(
                 tree = refreshedTree,
-                hasUnsavedChanges = false
+                hasUnsavedChanges = false,
+                splitPaneHasUnsavedChanges = false
             )
         }
     }
@@ -410,12 +771,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun flushLocalSaveImmediately() {
         autoSaveJob?.cancel()
+        splitAutoSaveJob?.cancel()
         val state = _uiState.value
-        val path = state.activeFilePath ?: return
-        if (!state.hasUnsavedChanges) return
-        runCatching {
-            localRepo.writeFileBlocking(path, state.textFieldValue.text)
-            _uiState.update { it.copy(hasUnsavedChanges = false) }
+        val path = state.activeFilePath
+        if (path != null && state.hasUnsavedChanges) {
+            runCatching {
+                localRepo.writeFileBlocking(path, state.textFieldValue.text)
+                _uiState.update { it.copy(hasUnsavedChanges = false) }
+            }
+        }
+        val splitPath = state.splitPaneFilePath
+        if (splitPath != null && state.splitPaneHasUnsavedChanges && splitPath != path) {
+            runCatching {
+                localRepo.writeFileBlocking(splitPath, state.splitPaneTextFieldValue.text)
+                _uiState.update { it.copy(splitPaneHasUnsavedChanges = false) }
+            }
+        }
+        if (dailyStatsPersistJob?.isActive == true) {
+            dailyStatsPersistJob?.cancel()
+            val snapshot = _uiState.value.settings.dailyWritingHistory
+            viewModelScope.launch {
+                runCatching { settingsRepo.updateSettings { it.copy(dailyWritingHistory = snapshot) } }
+            }
         }
     }
 
@@ -521,6 +898,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun applySnapshot(snapshot: TextSnapshot) {
+        val prevWords = _uiState.value.stats.novelWordCount
+        val newStats = TextStatistics.compute(snapshot.text)
         val updated = TextFieldValue(
             text = snapshot.text,
             selection = TextRange(snapshot.selectionStart, snapshot.selectionEnd)
@@ -528,20 +907,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 textFieldValue = updated,
-                stats = TextStatistics.compute(updated.text),
+                stats = newStats,
                 canUndo = undoRedoManager.canUndo,
                 canRedo = undoRedoManager.canRedo,
                 hasUnsavedChanges = true
             )
         }
+        recordWordDelta(newStats.novelWordCount - prevWords)
         scheduleAutoSaveAndSync()
     }
 
     private fun applyEdit(transform: (String, Int, Int) -> TextEditResult) {
         val cur = _uiState.value.textFieldValue
+        val prevWords = _uiState.value.stats.novelWordCount
         undoRedoManager.record(TextSnapshot(cur.text, cur.selection.start, cur.selection.end))
         val res = transform(cur.text, cur.selection.start, cur.selection.end)
         undoRedoManager.record(TextSnapshot(res.text, res.selectionStart, res.selectionEnd))
+        val newStats = TextStatistics.compute(res.text)
         val updated = TextFieldValue(
             text = res.text,
             selection = TextRange(res.selectionStart, res.selectionEnd)
@@ -549,12 +931,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 textFieldValue = updated,
-                stats = TextStatistics.compute(res.text),
+                stats = newStats,
                 canUndo = undoRedoManager.canUndo,
                 canRedo = undoRedoManager.canRedo,
                 hasUnsavedChanges = true
             )
         }
+        recordWordDelta(newStats.novelWordCount - prevWords)
         scheduleAutoSaveAndSync()
     }
 
@@ -1531,7 +1914,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun showTransientStatus(message: String) {
+    fun showTransientStatus(message: String) {
         bannerJob?.cancel()
         _uiState.update { it.copy(statusBanner = message) }
         bannerJob = viewModelScope.launch {

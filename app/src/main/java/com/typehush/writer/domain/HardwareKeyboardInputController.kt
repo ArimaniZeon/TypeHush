@@ -65,6 +65,18 @@ sealed interface EditorHardwareShortcut {
     data object TriggerSync : EditorHardwareShortcut
     data object ToggleCandidatePicker : EditorHardwareShortcut
     data object ToggleDocumentSearch : EditorHardwareShortcut
+    data object OpenCommandPalette : EditorHardwareShortcut
+    data object OpenQuickFileSwitcher : EditorHardwareShortcut
+    data object ToggleDrawer : EditorHardwareShortcut
+    data object CreateNewChapter : EditorHardwareShortcut
+    data object ToggleSplitScreen : EditorHardwareShortcut
+    data object SwitchSplitPaneFocus : EditorHardwareShortcut
+    data object OpenLoreTransfer : EditorHardwareShortcut
+    data object OpenDailyWordStats : EditorHardwareShortcut
+    data object TogglePreviewMode : EditorHardwareShortcut
+    data object OpenAiAssistant : EditorHardwareShortcut
+    data object OpenSettings : EditorHardwareShortcut
+    data object ExitImmersiveOrOverlay : EditorHardwareShortcut
     data object CycleInputLanguage : EditorHardwareShortcut
     data class SelectInputLanguage(val preset: InputLanguagePreset) : EditorHardwareShortcut
     data object OpenSystemImePicker : EditorHardwareShortcut
@@ -238,12 +250,42 @@ object HardwareKeyboardKeyMapper {
             isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_F ->
                 EditorHardwareShortcut.ToggleDocumentSearch
             (isCtrlPressed && isShiftPressed && keyCode == KeyEvent.KEYCODE_F) ||
-                (isAltPressed && !isCtrlPressed && keyCode == KeyEvent.KEYCODE_F) ->
+                (isAltPressed && !isCtrlPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_F) ->
                 EditorHardwareShortcut.ToggleFocusMode
             keyCode == KeyEvent.KEYCODE_F11 ->
                 EditorHardwareShortcut.ToggleFullscreen
             isCtrlPressed && !isAltPressed && keyCode == KeyEvent.KEYCODE_SLASH ->
                 EditorHardwareShortcut.ToggleCandidatePicker
+            // Pomera DM250 full-keyboard-flow shortcuts
+            (isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_K) ||
+                (isAltPressed && !isCtrlPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_M) ||
+                (!isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_F1) ->
+                EditorHardwareShortcut.OpenCommandPalette
+            (isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_P) ||
+                (isAltPressed && !isCtrlPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_O) ->
+                EditorHardwareShortcut.OpenQuickFileSwitcher
+            isCtrlPressed && !isAltPressed && isShiftPressed && keyCode == KeyEvent.KEYCODE_P ->
+                EditorHardwareShortcut.TogglePreviewMode
+            isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_B ->
+                EditorHardwareShortcut.ToggleDrawer
+            isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_N ->
+                EditorHardwareShortcut.CreateNewChapter
+            (isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_BACKSLASH) ||
+                (isAltPressed && !isCtrlPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_V) ->
+                EditorHardwareShortcut.ToggleSplitScreen
+            (isCtrlPressed && !isAltPressed && isShiftPressed && keyCode == KeyEvent.KEYCODE_BACKSLASH) ||
+                (isAltPressed && !isCtrlPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_W) ->
+                EditorHardwareShortcut.SwitchSplitPaneFocus
+            isCtrlPressed && !isAltPressed && isShiftPressed && keyCode == KeyEvent.KEYCODE_E ->
+                EditorHardwareShortcut.OpenLoreTransfer
+            isCtrlPressed && !isAltPressed && isShiftPressed && keyCode == KeyEvent.KEYCODE_W ->
+                EditorHardwareShortcut.OpenDailyWordStats
+            isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_J ->
+                EditorHardwareShortcut.OpenAiAssistant
+            isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_COMMA ->
+                EditorHardwareShortcut.OpenSettings
+            !isCtrlPressed && !isAltPressed && !isShiftPressed && keyCode == KeyEvent.KEYCODE_ESCAPE ->
+                EditorHardwareShortcut.ExitImmersiveOrOverlay
             else -> null
         }
     }

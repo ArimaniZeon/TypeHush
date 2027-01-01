@@ -249,7 +249,9 @@ private fun AppearanceSettingsTab(
     ) {
         SectionLabel("護眼閱讀主題")
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             ReaderTheme.entries.forEach { theme ->
@@ -257,7 +259,7 @@ private fun AppearanceSettingsTab(
                 val isSelected = editor.theme == theme
                 Column(
                     modifier = Modifier
-                        .weight(1f)
+                        .width(86.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(themePalette.canvasBackground)
                         .border(
@@ -321,7 +323,7 @@ private fun AppearanceSettingsTab(
 
         HorizontalDivider(color = palette.divider)
 
-        SectionLabel("專注模式與打字體驗")
+        SectionLabel("Pomera 專用機與專注體驗")
 
         ToggleRow(
             title = "專注模式（居中行聚焦＋上下模糊）",
@@ -329,6 +331,36 @@ private fun AppearanceSettingsTab(
             checked = editor.focusModeEnabled,
             onCheckedChange = { onUpdate(editor.copy(focusModeEnabled = it)) }
         )
+
+        ToggleRow(
+            title = "專注模式啟用 Pomera 專用機介面",
+            subtitle = "開啟專注模式時自動隱藏頂欄與系統列、保持螢幕常亮，並於底部顯示 Pomera DM250 風格單行等寬狀態列（章節字數／今日進度／行列／時鐘／電量）",
+            checked = editor.pomeraFocusMachineMode,
+            onCheckedChange = { onUpdate(editor.copy(pomeraFocusMachineMode = it)) }
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "每日寫作目標：${editor.dailyWordGoal} 字",
+                color = palette.inkPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                com.typehush.writer.domain.DailyWordCountTracker.PRESET_DAILY_GOALS.forEach { goal ->
+                    FilterChip(
+                        selected = editor.dailyWordGoal == goal,
+                        onClick = { onUpdate(editor.copy(dailyWordGoal = goal)) },
+                        label = { Text("${goal}字", fontSize = 12.sp) }
+                    )
+                }
+            }
+        }
 
         ToggleRow(
             title = "換行自動段首縮排（　　）",
@@ -345,8 +377,8 @@ private fun AppearanceSettingsTab(
         )
 
         ToggleRow(
-            title = "全屏模式顯示精簡字數",
-            subtitle = "於右上角半透明浮動膠囊中顯示當前章節字數",
+            title = "全屏模式顯示精簡字數與今日進度",
+            subtitle = "於右上角半透明浮動膠囊中顯示當前章節字數與今日寫作進度",
             checked = editor.showWordCountInFullscreen,
             onCheckedChange = { onUpdate(editor.copy(showWordCountInFullscreen = it)) }
         )
@@ -577,6 +609,40 @@ private fun AppearanceSettingsTab(
             checked = editor.hardwareKeyboardCjkCandidateNav,
             onCheckedChange = { onUpdate(editor.copy(hardwareKeyboardCjkCandidateNav = it)) }
         )
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = palette.surfaceElevated,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.8.dp, palette.divider, RoundedCornerShape(10.dp))
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "⌨ Pomera 全鍵盤流快捷鍵一覽",
+                    color = palette.accent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "• Ctrl+K / Alt+M / F1：開啟 Pomera 全鍵盤指令面板（MENU）\n" +
+                        "• Ctrl+P / Alt+O：快速切換章節（Enter 主稿 / Shift+Enter 分割）\n" +
+                        "• Alt+F / Ctrl+Shift+F：專注模式（Pomera 專用機）\n" +
+                        "• Ctrl+\\ / Alt+V：開關雙畫面分割（人物／大綱／世界觀／伏筆）\n" +
+                        "• Alt+W / Ctrl+Shift+\\：切換主稿 ↔ 分割畫面焦點\n" +
+                        "• Ctrl+Shift+E：匯入／匯出設定集與全書 AI 整理包\n" +
+                        "• Ctrl+Shift+W：今日字數統計與目標設定\n" +
+                        "• Ctrl+/：電電轉換器 Markdown 與中文標點 1–9 選字\n" +
+                        "• Ctrl+F 搜尋本文 · Ctrl+B 書庫 · Ctrl+N 新章節 · Ctrl+S 同步 · Ctrl+J AI助手 · Esc 退出專注/全屏",
+                    color = palette.inkSecondary,
+                    fontSize = 11.sp,
+                    lineHeight = 17.sp
+                )
+            }
+        }
     }
 }
 

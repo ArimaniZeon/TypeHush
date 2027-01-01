@@ -97,11 +97,31 @@ val oledDarkPalette = TypeHushPalette(
     selectionBackground = Color(0x40D4A373)
 )
 
+/**
+ * High-contrast monochrome dedicated-machine palette inspired by King Jim Pomera DM250.
+ */
+val pomeraDarkPalette = TypeHushPalette(
+    isDark = true,
+    canvasBackground = Color(0xFF0B0D0C),
+    surfaceElevated = Color(0xFF141816),
+    toolbarBackground = Color(0xFF111412),
+    inkPrimary = Color(0xFFE6EBE6),
+    inkSecondary = Color(0xFF8D998F),
+    accent = Color(0xFF8FBC8F),
+    accentSoft = Color(0x298FBC8F),
+    divider = Color(0xFF252D27),
+    quoteBar = Color(0xFF6B8E6B),
+    codeBackground = Color(0xFF161B18),
+    cursorColor = Color(0xFFA8D5A8),
+    selectionBackground = Color(0x3D8FBC8F)
+)
+
 fun ReaderTheme.toPalette(): TypeHushPalette = when (this) {
     ReaderTheme.WARM_PAPER -> warmPaperPalette
     ReaderTheme.EINK_LIGHT -> eInkLightPalette
     ReaderTheme.SAGE_EYE_CARE -> sageEyeCarePalette
     ReaderTheme.OLED_DARK -> oledDarkPalette
+    ReaderTheme.POMERA_DARK -> pomeraDarkPalette
 }
 
 fun EditorFontFamily.toComposeFontFamily(): FontFamily = when (this) {

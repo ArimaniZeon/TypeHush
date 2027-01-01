@@ -12,10 +12,12 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -49,6 +51,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.automirrored.rounded.ViewSidebar
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -62,6 +65,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -98,11 +102,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.typehush.writer.data.input.SystemImeStatus
 import com.typehush.writer.data.model.EditorSettings
+import com.typehush.writer.data.model.NovelNode
 import com.typehush.writer.domain.CandidatePaginationState
 import com.typehush.writer.domain.CjkCandidateKeyAction
+import com.typehush.writer.domain.DailyWritingSummary
 import com.typehush.writer.domain.EditorHardwareShortcut
 import com.typehush.writer.domain.FocusModeCalculator
 import com.typehush.writer.domain.InDocumentSearchHelper
+import com.typehush.writer.domain.LoreCategory
+import com.typehush.writer.domain.LoreExportFormat
+import com.typehush.writer.domain.LoreImportMode
 import com.typehush.writer.domain.NovelTextStats
 import com.typehush.writer.ui.theme.LocalTypeHushPalette
 import kotlinx.coroutines.launch
@@ -118,12 +127,20 @@ enum class TopSyncIndicator {
 @Composable
 fun EditorScreen(
     chapterTitle: String,
+    activeFilePath: String?,
     hasActiveFile: Boolean,
     textFieldValue: TextFieldValue,
     stats: NovelTextStats,
+    dailyWritingSummary: DailyWritingSummary,
+    allWorkspaceFiles: List<NovelNode>,
     editorSettings: EditorSettings,
     isFullscreen: Boolean,
     isPreviewMode: Boolean,
+    isSplitScreenOpen: Boolean,
+    splitPaneFilePath: String?,
+    splitPaneTextFieldValue: TextFieldValue,
+    splitPaneStats: NovelTextStats,
+    splitPaneHasUnsavedChanges: Boolean,
     isHardwareKeyboardConnected: Boolean,
     shouldSuppressVirtualKeyboard: Boolean,
     isDoNotDisturbActive: Boolean = false,
@@ -136,10 +153,21 @@ fun EditorScreen(
     onToolbarAction: (QuickToolbarAction) -> Unit,
     onOpenDrawer: () -> Unit,
     onCreateFirstChapter: (title: String) -> Unit,
+    onOpenFile: (String) -> Unit,
     onOpenWebDavSettings: () -> Unit,
     onToggleFocusMode: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onTogglePreview: () -> Unit,
+    onToggleSplitScreen: () -> Unit,
+    onCloseSplitScreen: () -> Unit,
+    onSelectSplitLoreCategory: (LoreCategory) -> Unit,
+    onSelectSplitFile: (String) -> Unit,
+    onSplitPaneValueChange: (TextFieldValue) -> Unit,
+    onUpdateDailyWordGoal: (Int) -> Unit,
+    onExportLoreToFile: (LoreExportFormat) -> Unit,
+    onCopyLoreExportToClipboard: (LoreExportFormat) -> Unit,
+    onImportLoreFromFile: (LoreImportMode) -> Unit,
+    onImportLoreFromClipboard: (LoreImportMode) -> Unit,
     onOpenAiAssistant: () -> Unit,
     onTriggerSync: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -155,7 +183,11 @@ fun EditorScreen(
     val scrollState = rememberScrollState()
     val searchFocusRequester = remember { FocusRequester() }
 
-    var showCreateFirstChapterDialog by remember { mutableStateOf(false) }
+    var showCreateChapterDialog by remember { mutableStateOf(false) }
+    var showCommandPalette by remember { mutableStateOf(false) }
+    var showQuickFileSwitcher by remember { mutableStateOf(false) }
+    var showDailyStatsDialog by remember { mutableStateOf(false) }
+    var showLoreTransferDialog by remember { mutableStateOf(false) }
     var viewportHeightPx by remember { mutableIntStateOf(0) }
     var editorLineMetrics by remember { mutableStateOf<EditorLineMetrics?>(null) }
     var candidateState by remember { mutableStateOf(CandidatePaginationState()) }
@@ -168,8 +200,19 @@ fun EditorScreen(
     var activeSearchMatchIndex by remember { mutableIntStateOf(-1) }
     var editTextRef by remember { mutableStateOf<NovelEditText?>(null) }
     var editorFocusRequestToken by remember { mutableIntStateOf(0) }
+    var splitFocusRequestToken by remember { mutableIntStateOf(0) }
 
     val isFocusModeActive = hasActiveFile && !isPreviewMode && editorSettings.focusModeEnabled
+    val isPomeraDedicatedFocus = isFocusModeActive && editorSettings.pomeraFocusMachineMode
+    val isImmersiveChromeHidden = isFullscreen || isPomeraDedicatedFocus
+    val todayWordDisplay = if (dailyWritingSummary.todayNetWords > 0) {
+        dailyWritingSummary.todayNetWords
+    } else {
+        dailyWritingSummary.todayGrossAdded
+    }
+    val (cursorLine, cursorCol) = remember(textFieldValue.text, textFieldValue.selection.end) {
+        computeCursorLineAndColumn(textFieldValue.text, textFieldValue.selection.end)
+    }
     val isComposingCjk = textFieldValue.composition != null
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val imeHeightDp = with(density) { imeBottomPx.toDp() }
@@ -325,6 +368,129 @@ fun EditorScreen(
         }
     }
 
+    val pomeraCommands = remember(
+        editorSettings.focusModeEnabled,
+        isSplitScreenOpen,
+        isPreviewMode,
+        isFullscreen,
+        hasActiveFile
+    ) {
+        listOf(
+            PomeraCommandItem(
+                id = "focus",
+                title = if (editorSettings.focusModeEnabled) "退出專注模式（Pomera 專用機）" else "開啟專注模式（Pomera 專用機）",
+                shortcutHint = "Alt+F / Ctrl+Shift+F",
+                keywords = "focus pomera 專注 專用機",
+                onExecute = onToggleFocusMode
+            ),
+            PomeraCommandItem(
+                id = "split",
+                title = if (isSplitScreenOpen) "關閉雙畫面分割" else "開啟雙畫面分割（人物設定／大綱）",
+                shortcutHint = "Ctrl+\\ / Alt+V",
+                keywords = "split dual character lore 分割 人物 大綱 設定",
+                onExecute = onToggleSplitScreen
+            ),
+            PomeraCommandItem(
+                id = "switch_split_focus",
+                title = "切換主稿與分割畫面游標焦點",
+                shortcutHint = "Alt+W / Ctrl+Shift+\\",
+                keywords = "focus pane switch 焦點 切換",
+                onExecute = {
+                    if (!isSplitScreenOpen) {
+                        onToggleSplitScreen()
+                    }
+                    splitFocusRequestToken += 1
+                }
+            ),
+            PomeraCommandItem(
+                id = "quick_file",
+                title = "快速切換章節／設定檔",
+                shortcutHint = "Ctrl+P / Alt+O",
+                keywords = "open file chapter switch 章節 檔案",
+                onExecute = { showQuickFileSwitcher = true }
+            ),
+            PomeraCommandItem(
+                id = "lore_transfer",
+                title = "匯入／匯出設定集與全書 AI 整理包",
+                shortcutHint = "Ctrl+Shift+E",
+                keywords = "export import json md ai 匯入 匯出 整理",
+                onExecute = { showLoreTransferDialog = true }
+            ),
+            PomeraCommandItem(
+                id = "daily_stats",
+                title = "今日字數統計與目標設定",
+                shortcutHint = "Ctrl+Shift+W",
+                keywords = "stats word count goal today 字數 今日 目標",
+                onExecute = { showDailyStatsDialog = true }
+            ),
+            PomeraCommandItem(
+                id = "search",
+                title = "搜尋目前文件內容",
+                shortcutHint = "Ctrl+F",
+                keywords = "find search 搜尋 尋找",
+                onExecute = { if (hasActiveFile) openDocumentSearch() }
+            ),
+            PomeraCommandItem(
+                id = "densho_md",
+                title = "開啟電電轉換器 Markdown 選字面板",
+                shortcutHint = "Ctrl+/",
+                keywords = "markdown ruby densho 電電 注音 符號",
+                onExecute = {
+                    candidateState = CandidatePaginationState(CandidatePaginationState.DENSHO_MARKDOWN_AND_SYMBOLS)
+                }
+            ),
+            PomeraCommandItem(
+                id = "new_chapter",
+                title = "建立新章節 (.md)",
+                shortcutHint = "Ctrl+N",
+                keywords = "new create chapter 新增 章節",
+                onExecute = { showCreateChapterDialog = true }
+            ),
+            PomeraCommandItem(
+                id = "drawer",
+                title = "開啟章節目錄側欄",
+                shortcutHint = "Ctrl+B",
+                keywords = "drawer tree library 書庫 目錄",
+                onExecute = onOpenDrawer
+            ),
+            PomeraCommandItem(
+                id = "sync",
+                title = "立即 WebDAV 雲端同步",
+                shortcutHint = "Ctrl+S",
+                keywords = "sync webdav save 同步 雲端",
+                onExecute = onTriggerSync
+            ),
+            PomeraCommandItem(
+                id = "preview",
+                title = if (isPreviewMode) "返回編輯模式" else "切換 Markdown 預覽",
+                shortcutHint = "Ctrl+Shift+P",
+                keywords = "preview markdown 預覽",
+                onExecute = onTogglePreview
+            ),
+            PomeraCommandItem(
+                id = "ai",
+                title = "開啟內建 AI 寫作助手",
+                shortcutHint = "Ctrl+J",
+                keywords = "ai assistant gemini 助手",
+                onExecute = onOpenAiAssistant
+            ),
+            PomeraCommandItem(
+                id = "fullscreen",
+                title = if (isFullscreen) "退出全屏模式" else "進入全屏模式",
+                shortcutHint = "F11",
+                keywords = "fullscreen 全屏",
+                onExecute = onToggleFullscreen
+            ),
+            PomeraCommandItem(
+                id = "settings",
+                title = "開啟應用程式設定",
+                shortcutHint = "Ctrl+,",
+                keywords = "settings preferences 設定",
+                onExecute = onOpenSettings
+            )
+        )
+    }
+
     // Belt-and-suspenders onKeyEvent { false } guarantees Compose 1.7 FocusOwnerImpl always
     // dispatches hardware keyboard KeyEvents to the focused AndroidView (NovelEditText).
     Column(
@@ -332,12 +498,12 @@ fun EditorScreen(
             .fillMaxSize()
             .onKeyEvent { false }
             .background(palette.canvasBackground)
-            .then(if (isFullscreen) Modifier else Modifier.statusBarsPadding())
+            .then(if (isImmersiveChromeHidden) Modifier else Modifier.statusBarsPadding())
             .imePadding()
     ) {
-        // Normal Top Bar (collapses completely in Fullscreen Focus Mode)
+        // Normal Top Bar (collapses completely in Fullscreen OR Pomera Dedicated Focus Mode)
         AnimatedVisibility(
-            visible = !isFullscreen,
+            visible = !isImmersiveChromeHidden,
             enter = slideInVertically { -it } + fadeIn(),
             exit = slideOutVertically { -it } + fadeOut()
         ) {
@@ -351,20 +517,20 @@ fun EditorScreen(
                 ) {
                     IconButton(
                         onClick = onOpenDrawer,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(38.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Menu,
                             contentDescription = "章節目錄",
                             tint = palette.inkPrimary,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(21.dp)
                         )
                     }
 
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable(onClick = onOpenDrawer)
+                            .clickable(onClick = { showDailyStatsDialog = true })
                             .padding(horizontal = 4.dp)
                     ) {
                         Text(
@@ -380,9 +546,9 @@ fun EditorScreen(
                                 val hwPrefix = if (isHardwareKeyboardConnected) "⌨ " else ""
                                 val focusTag = if (editorSettings.focusModeEnabled) " · 專注" else ""
                                 val dndTag = if (isDoNotDisturbActive) " · 勿擾" else ""
-                                "$hwPrefix${stats.novelWordCount} 字 · 約 ${stats.estimatedReadMinutes} 分鐘$focusTag$dndTag"
+                                "$hwPrefix${stats.novelWordCount} 字 · 今日 +$todayWordDisplay$focusTag$dndTag"
                             } else {
-                                "空白工作區"
+                                "空白工作區 · 今日 +$todayWordDisplay 字"
                             },
                             color = palette.inkSecondary,
                             fontSize = 11.sp,
@@ -394,11 +560,11 @@ fun EditorScreen(
                     // WebDAV sync status trigger
                     IconButton(
                         onClick = onTriggerSync,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         when (syncIndicator) {
                             TopSyncIndicator.SYNCING -> CircularProgressIndicator(
-                                modifier = Modifier.size(17.dp),
+                                modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
                                 color = palette.accent
                             )
@@ -406,27 +572,40 @@ fun EditorScreen(
                                 imageVector = Icons.Rounded.WarningAmber,
                                 contentDescription = "同步衝突",
                                 tint = palette.accent,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                             TopSyncIndicator.SYNCED -> Icon(
                                 imageVector = Icons.Rounded.CloudDone,
                                 contentDescription = "已同步",
                                 tint = palette.inkSecondary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                             TopSyncIndicator.UNSAVED -> Icon(
                                 imageVector = Icons.Rounded.CloudSync,
                                 contentDescription = "待同步",
                                 tint = palette.accent,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                             TopSyncIndicator.DISABLED -> Icon(
                                 imageVector = Icons.Rounded.CloudOff,
                                 contentDescription = "未啟用 WebDAV",
                                 tint = palette.inkSecondary.copy(alpha = 0.5f),
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
+                    }
+
+                    // Pomera Split-Screen Reference / Lore Pane toggle
+                    IconButton(
+                        onClick = onToggleSplitScreen,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ViewSidebar,
+                            contentDescription = if (isSplitScreenOpen) "關閉分割畫面" else "開啟雙畫面分割（設定集）",
+                            tint = if (isSplitScreenOpen) palette.accent else palette.inkPrimary,
+                            modifier = Modifier.size(19.dp)
+                        )
                     }
 
                     // In-document search toggle (searches ONLY the currently open editing document)
@@ -435,77 +614,77 @@ fun EditorScreen(
                             onClick = {
                                 if (isDocumentSearchOpen) closeDocumentSearch() else openDocumentSearch()
                             },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Search,
                                 contentDescription = "搜尋目前文件",
                                 tint = if (isDocumentSearchOpen) palette.accent else palette.inkPrimary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
 
-                    // Focus Mode toggle (forced center line + 3-line sharp band + outer blur)
+                    // Focus Mode toggle (Pomera Dedicated Machine Mode + 3-line tilt-shift Gaussian blur)
                     if (hasActiveFile && !isPreviewMode) {
                         IconButton(
                             onClick = onToggleFocusMode,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.CenterFocusStrong,
                                 contentDescription = if (editorSettings.focusModeEnabled) "關閉專注模式" else "開啟專注模式",
                                 tint = if (editorSettings.focusModeEnabled) palette.accent else palette.inkPrimary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
 
                     IconButton(
                         onClick = onTogglePreview,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             imageVector = if (isPreviewMode) Icons.Rounded.Edit else Icons.Rounded.Visibility,
                             contentDescription = if (isPreviewMode) "返回編輯" else "Markdown 預覽",
                             tint = if (isPreviewMode) palette.accent else palette.inkPrimary,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
 
                     IconButton(
                         onClick = onOpenAiAssistant,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.AutoAwesome,
                             contentDescription = "AI 寫作助手",
                             tint = palette.accent,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
 
                     IconButton(
                         onClick = onToggleFullscreen,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Fullscreen,
                             contentDescription = "進入全屏模式",
                             tint = palette.inkPrimary,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
 
                     IconButton(
                         onClick = onOpenSettings,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
                             contentDescription = "設定",
                             tint = palette.inkSecondary,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
@@ -543,87 +722,86 @@ fun EditorScreen(
                     if (next >= 0) jumpToSearchMatch(next)
                 },
                 onClose = { closeDocumentSearch() },
-                modifier = if (isFullscreen) Modifier.statusBarsPadding() else Modifier
+                modifier = if (isImmersiveChromeHidden) Modifier.statusBarsPadding() else Modifier
             )
         }
 
-        // Main Distraction-Free Writing / Preview Canvas (or clean empty workspace state)
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .clipToBounds()
-                .onSizeChanged { viewportHeightPx = it.height }
-        ) {
-            if (!hasActiveFile) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 32.dp)
-                        .navigationBarsPadding(),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "空白工作區",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.inkPrimary
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "目前尚無任何章節或檔案。\n您可以立即建立第一篇小說，或連結 WebDAV 同步指定雲端資料夾。",
-                        fontSize = 13.sp,
-                        lineHeight = 20.sp,
-                        color = palette.inkSecondary,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(22.dp))
-                    Button(
-                        onClick = { showCreateFirstChapterDialog = true },
-                        modifier = Modifier.fillMaxWidth(0.76f)
+        // Adaptive Main Writing Canvas + Optional Pomera Split-Screen Reference / Lore Pane
+        val mainWritingPane: @Composable (Modifier) -> Unit = { paneModifier ->
+            Box(
+                modifier = paneModifier
+                    .clipToBounds()
+                    .onSizeChanged { viewportHeightPx = it.height }
+            ) {
+                if (!hasActiveFile) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 32.dp)
+                            .navigationBarsPadding(),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                        Text(
+                            text = "空白工作區",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.inkPrimary
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("建立第一章節")
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "目前尚無任何章節或檔案。\n您可以立即建立第一篇小說，或連結 WebDAV 同步指定雲端資料夾。",
+                            fontSize = 13.sp,
+                            lineHeight = 20.sp,
+                            color = palette.inkSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(22.dp))
+                        Button(
+                            onClick = { showCreateChapterDialog = true },
+                            modifier = Modifier.fillMaxWidth(0.76f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("建立第一章節")
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onOpenWebDavSettings,
+                            modifier = Modifier.fillMaxWidth(0.76f)
+                        ) {
+                            Text("設定 WebDAV 指定資料夾同步")
+                        }
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = onOpenWebDavSettings,
-                        modifier = Modifier.fillMaxWidth(0.76f)
+                } else if (isPreviewMode) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(scrollState)
+                            .padding(
+                                horizontal = editorSettings.horizontalPaddingDp.dp,
+                                vertical = normalVerticalPaddingDp
+                            )
                     ) {
-                        Text("設定 WebDAV 指定資料夾同步")
-                    }
-                }
-            } else if (isPreviewMode) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(scrollState)
-                        .padding(
-                            horizontal = editorSettings.horizontalPaddingDp.dp,
-                            vertical = normalVerticalPaddingDp
+                        MarkdownNovelPreview(
+                            markdown = textFieldValue.text,
+                            editorSettings = editorSettings
                         )
-                ) {
-                    MarkdownNovelPreview(
-                        markdown = textFieldValue.text,
-                        editorSettings = editorSettings
-                    )
-                }
-            } else {
-                // Single-view native EditText: handles both normal writing and Focus Mode's
-                // GPU RenderEffect tilt-shift blur from ONE Layout (zero line-wrap drift).
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(scrollState)
-                        .padding(horizontal = editorSettings.horizontalPaddingDp.dp)
-                ) {
-                    Spacer(modifier = Modifier.height(topSpacerDp))
+                    }
+                } else {
+                    // Single-view native EditText: handles both normal writing and Focus Mode's
+                    // GPU RenderEffect tilt-shift blur from ONE Layout (zero line-wrap drift).
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(scrollState)
+                            .padding(horizontal = editorSettings.horizontalPaddingDp.dp)
+                    ) {
+                        Spacer(modifier = Modifier.height(topSpacerDp))
 
                         NativeNovelEditor(
                             textFieldValue = textFieldValue,
@@ -706,6 +884,74 @@ fun EditorScreen(
                                         }
                                         true
                                     }
+                                    EditorHardwareShortcut.OpenCommandPalette -> {
+                                        showCommandPalette = true
+                                        true
+                                    }
+                                    EditorHardwareShortcut.OpenQuickFileSwitcher -> {
+                                        showQuickFileSwitcher = true
+                                        true
+                                    }
+                                    EditorHardwareShortcut.ToggleDrawer -> {
+                                        onOpenDrawer()
+                                        true
+                                    }
+                                    EditorHardwareShortcut.CreateNewChapter -> {
+                                        showCreateChapterDialog = true
+                                        true
+                                    }
+                                    EditorHardwareShortcut.ToggleSplitScreen -> {
+                                        onToggleSplitScreen()
+                                        true
+                                    }
+                                    EditorHardwareShortcut.SwitchSplitPaneFocus -> {
+                                        if (!isSplitScreenOpen) {
+                                            onToggleSplitScreen()
+                                        }
+                                        splitFocusRequestToken += 1
+                                        true
+                                    }
+                                    EditorHardwareShortcut.OpenLoreTransfer -> {
+                                        showLoreTransferDialog = true
+                                        true
+                                    }
+                                    EditorHardwareShortcut.OpenDailyWordStats -> {
+                                        showDailyStatsDialog = true
+                                        true
+                                    }
+                                    EditorHardwareShortcut.TogglePreviewMode -> {
+                                        onTogglePreview()
+                                        true
+                                    }
+                                    EditorHardwareShortcut.OpenAiAssistant -> {
+                                        onOpenAiAssistant()
+                                        true
+                                    }
+                                    EditorHardwareShortcut.OpenSettings -> {
+                                        onOpenSettings()
+                                        true
+                                    }
+                                    EditorHardwareShortcut.ExitImmersiveOrOverlay -> {
+                                        when {
+                                            isDocumentSearchOpen -> {
+                                                closeDocumentSearch()
+                                                true
+                                            }
+                                            candidateState.isActive -> {
+                                                candidateState = CandidatePaginationState()
+                                                true
+                                            }
+                                            isPomeraDedicatedFocus -> {
+                                                onToggleFocusMode()
+                                                true
+                                            }
+                                            isFullscreen -> {
+                                                onToggleFullscreen()
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
                                     EditorHardwareShortcut.CycleInputLanguage,
                                     is EditorHardwareShortcut.SelectInputLanguage -> false
                                 }
@@ -726,99 +972,190 @@ fun EditorScreen(
                                 }
                         )
                     }
-            }
+                }
 
-            // Ultra-minimal floating control pill shown ONLY in Fullscreen Mode
-            androidx.compose.animation.AnimatedVisibility(
-                visible = isFullscreen,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 12.dp, end = 12.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = palette.surfaceElevated.copy(alpha = 0.78f),
-                    tonalElevation = 1.dp
+                // Ultra-minimal floating control pill shown ONLY in manual Fullscreen (not Pomera Dedicated Focus)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isFullscreen && !isPomeraDedicatedFocus,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 12.dp, end = 12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = palette.surfaceElevated.copy(alpha = 0.78f),
+                        tonalElevation = 1.dp
                     ) {
-                        if (editorSettings.showWordCountInFullscreen) {
-                            Text(
-                                text = "${stats.novelWordCount} 字",
-                                color = palette.inkSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                        if (hasActiveFile) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (editorSettings.showWordCountInFullscreen) {
+                                Text(
+                                    text = "${stats.novelWordCount} 字 · 今日+$todayWordDisplay",
+                                    color = palette.inkSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showDailyStatsDialog = true }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                            }
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        if (isDocumentSearchOpen) closeDocumentSearch() else openDocumentSearch()
-                                    }
+                                    .clickable(onClick = onToggleSplitScreen)
                                     .padding(4.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Search,
-                                    contentDescription = "搜尋目前文件",
-                                    tint = if (isDocumentSearchOpen) palette.accent else palette.inkPrimary,
+                                    imageVector = Icons.AutoMirrored.Rounded.ViewSidebar,
+                                    contentDescription = "雙畫面分割",
+                                    tint = if (isSplitScreenOpen) palette.accent else palette.inkPrimary,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
-                        }
-                        if (hasActiveFile && !isPreviewMode) {
+                            if (hasActiveFile) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            if (isDocumentSearchOpen) closeDocumentSearch() else openDocumentSearch()
+                                        }
+                                        .padding(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = "搜尋目前文件",
+                                        tint = if (isDocumentSearchOpen) palette.accent else palette.inkPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            if (hasActiveFile && !isPreviewMode) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(onClick = onToggleFocusMode)
+                                        .padding(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CenterFocusStrong,
+                                        contentDescription = "專注模式",
+                                        tint = if (editorSettings.focusModeEnabled) palette.accent else palette.inkPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable(onClick = onToggleFocusMode)
+                                    .clickable(onClick = onOpenAiAssistant)
                                     .padding(4.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.CenterFocusStrong,
-                                    contentDescription = "專注模式",
-                                    tint = if (editorSettings.focusModeEnabled) palette.accent else palette.inkPrimary,
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = "AI 助手",
+                                    tint = palette.accent,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable(onClick = onOpenAiAssistant)
-                                .padding(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = "AI 助手",
-                                tint = palette.accent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable(onClick = onToggleFullscreen)
-                                .padding(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FullscreenExit,
-                                contentDescription = "退出全屏",
-                                tint = palette.inkPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(onClick = onToggleFullscreen)
+                                    .padding(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FullscreenExit,
+                                    contentDescription = "退出全屏",
+                                    tint = palette.inkPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Hardware Keyboard Candidate Pagination Bar (1-9 select, Space/Right next page, Left prev page)
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            val useHorizontalSplit = maxWidth >= 600.dp
+            if (!isSplitScreenOpen) {
+                mainWritingPane(Modifier.fillMaxSize())
+            } else if (useHorizontalSplit) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    mainWritingPane(
+                        Modifier
+                            .weight(0.58f)
+                            .fillMaxHeight()
+                    )
+                    VerticalDivider(color = palette.divider, thickness = 1.dp)
+                    SplitReferencePane(
+                        filePath = splitPaneFilePath,
+                        textFieldValue = splitPaneTextFieldValue,
+                        stats = splitPaneStats,
+                        hasUnsavedChanges = splitPaneHasUnsavedChanges,
+                        allFiles = allWorkspaceFiles,
+                        editorSettings = editorSettings,
+                        focusRequestToken = splitFocusRequestToken,
+                        onValueChange = onSplitPaneValueChange,
+                        onSelectLoreCategory = onSelectSplitLoreCategory,
+                        onSelectAnyFile = onSelectSplitFile,
+                        onOpenExportImport = { showLoreTransferDialog = true },
+                        onSwitchFocusToMain = { editorFocusRequestToken += 1 },
+                        onOpenCommandPalette = { showCommandPalette = true },
+                        onCloseSplitScreen = {
+                            onCloseSplitScreen()
+                            editorFocusRequestToken += 1
+                        },
+                        modifier = Modifier
+                            .weight(0.42f)
+                            .fillMaxHeight()
+                    )
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    SplitReferencePane(
+                        filePath = splitPaneFilePath,
+                        textFieldValue = splitPaneTextFieldValue,
+                        stats = splitPaneStats,
+                        hasUnsavedChanges = splitPaneHasUnsavedChanges,
+                        allFiles = allWorkspaceFiles,
+                        editorSettings = editorSettings,
+                        focusRequestToken = splitFocusRequestToken,
+                        onValueChange = onSplitPaneValueChange,
+                        onSelectLoreCategory = onSelectSplitLoreCategory,
+                        onSelectAnyFile = onSelectSplitFile,
+                        onOpenExportImport = { showLoreTransferDialog = true },
+                        onSwitchFocusToMain = { editorFocusRequestToken += 1 },
+                        onOpenCommandPalette = { showCommandPalette = true },
+                        onCloseSplitScreen = {
+                            onCloseSplitScreen()
+                            editorFocusRequestToken += 1
+                        },
+                        modifier = Modifier
+                            .weight(0.38f)
+                            .fillMaxWidth()
+                    )
+                    HorizontalDivider(color = palette.divider, thickness = 1.dp)
+                    mainWritingPane(
+                        Modifier
+                            .weight(0.62f)
+                            .fillMaxWidth()
+                    )
+                }
+            }
+        }
+
+        // Bottom Bars: Candidate Bar -> Pomera Dedicated Status Bar -> Bluetooth Status / Quick Toolbar
         if (hasActiveFile && !isPreviewMode && candidateState.isActive) {
             HardwareCandidateBar(
                 state = candidateState,
@@ -829,7 +1166,44 @@ fun EditorScreen(
                 onPrevPage = { candidateState = candidateState.previousPage() },
                 onNextPage = { candidateState = candidateState.nextPage() },
                 onClose = { candidateState = CandidatePaginationState() },
-                modifier = Modifier.then(if (isFullscreen) Modifier else Modifier.navigationBarsPadding())
+                modifier = Modifier.then(if (isImmersiveChromeHidden) Modifier else Modifier.navigationBarsPadding())
+            )
+        } else if (isPomeraDedicatedFocus) {
+            // In Pomera Dedicated Focus Mode, show QuickWritingToolbar above status strip only when
+            // touchscreen typing (not suppressing virtual keyboard) or explicitly requested
+            if (!shouldSuppressVirtualKeyboard || forceShowToolbarWithHwKeyboard) {
+                QuickWritingToolbar(
+                    canUndo = canUndo,
+                    canRedo = canRedo,
+                    onAction = { action ->
+                        if (action is QuickToolbarAction.HideKeyboard) {
+                            realKeyboardController?.hide()
+                            onRequestHideSoftKeyboard()
+                            if (shouldSuppressVirtualKeyboard) {
+                                forceShowToolbarWithHwKeyboard = false
+                            }
+                        } else {
+                            onToolbarAction(action)
+                        }
+                    }
+                )
+            }
+            PomeraDedicatedStatusBar(
+                chapterTitle = chapterTitle,
+                chapterWordCount = stats.novelWordCount,
+                dailySummary = dailyWritingSummary,
+                cursorLine = cursorLine,
+                cursorCol = cursorCol,
+                isSplitScreenOpen = isSplitScreenOpen,
+                isDoNotDisturbActive = isDoNotDisturbActive,
+                isHardwareKeyboardConnected = isHardwareKeyboardConnected,
+                onOpenDailyStats = { showDailyStatsDialog = true },
+                onToggleSplitScreen = onToggleSplitScreen,
+                onOpenCommandPalette = { showCommandPalette = true },
+                onOpenSymbolPicker = {
+                    candidateState = CandidatePaginationState(CandidatePaginationState.DENSHO_MARKDOWN_AND_SYMBOLS)
+                },
+                onExitFocusMode = onToggleFocusMode
             )
         } else if (hasActiveFile && !isPreviewMode && shouldSuppressVirtualKeyboard && !forceShowToolbarWithHwKeyboard) {
             // Compact Bluetooth keyboard status bar — delegates language switching & candidate selection natively to Gboard
@@ -840,7 +1214,7 @@ fun EditorScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.toolbarBackground)
-                    .then(if (isFullscreen) Modifier else Modifier.navigationBarsPadding())
+                    .then(if (isImmersiveChromeHidden) Modifier else Modifier.navigationBarsPadding())
             ) {
                 HorizontalDivider(color = palette.divider, thickness = 0.6.dp)
                 Row(
@@ -865,14 +1239,17 @@ fun EditorScreen(
                         )
                         Text(
                             text = if (isComposingCjk) {
-                                "選字中 · 由 ${systemImeStatus.activeImeLabel} 原生選字"
+                                "選字中 · ${systemImeStatus.activeImeLabel}"
                             } else {
-                                "藍牙鍵盤模式 · 由 ${systemImeStatus.activeImeLabel} 切換語言"
+                                "今日+$todayWordDisplay/${dailyWritingSummary.dailyGoal} · Ctrl+K指令"
                             },
                             color = palette.inkSecondary,
                             fontSize = 11.sp,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { showDailyStatsDialog = true }
                         )
                     }
 
@@ -893,6 +1270,16 @@ fun EditorScreen(
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
+                        Text(
+                            text = "MENU",
+                            color = palette.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { showCommandPalette = true }
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
                         Text(
                             text = "輸入法",
                             color = palette.inkSecondary,
@@ -942,15 +1329,85 @@ fun EditorScreen(
                         onToolbarAction(action)
                     }
                 },
-                modifier = Modifier.then(if (isFullscreen) Modifier else Modifier.navigationBarsPadding())
+                modifier = Modifier.then(if (isImmersiveChromeHidden) Modifier else Modifier.navigationBarsPadding())
             )
         }
     }
 
-    if (showCreateFirstChapterDialog) {
+    if (showCommandPalette) {
+        KeyboardCommandPaletteDialog(
+            commands = pomeraCommands,
+            onDismiss = {
+                showCommandPalette = false
+                editorFocusRequestToken += 1
+            }
+        )
+    }
+
+    if (showQuickFileSwitcher) {
+        QuickFileSwitcherDialog(
+            files = allWorkspaceFiles,
+            activeFilePath = activeFilePath,
+            splitPaneFilePath = splitPaneFilePath,
+            onOpenInMain = { path ->
+                onOpenFile(path)
+                editorFocusRequestToken += 1
+            },
+            onOpenInSplit = { path ->
+                onSelectSplitFile(path)
+                splitFocusRequestToken += 1
+            },
+            onDismiss = {
+                showQuickFileSwitcher = false
+                editorFocusRequestToken += 1
+            }
+        )
+    }
+
+    if (showDailyStatsDialog) {
+        DailyWordStatsDialog(
+            summary = dailyWritingSummary,
+            currentChapterWords = stats.novelWordCount,
+            onUpdateDailyGoal = onUpdateDailyWordGoal,
+            onDismiss = {
+                showDailyStatsDialog = false
+                editorFocusRequestToken += 1
+            }
+        )
+    }
+
+    if (showLoreTransferDialog) {
+        NovelLoreTransferDialog(
+            onExportToFile = { format ->
+                showLoreTransferDialog = false
+                onExportLoreToFile(format)
+            },
+            onCopyExportToClipboard = { format ->
+                showLoreTransferDialog = false
+                onCopyLoreExportToClipboard(format)
+            },
+            onImportFromFile = { mode ->
+                showLoreTransferDialog = false
+                onImportLoreFromFile(mode)
+            },
+            onImportFromClipboard = { mode ->
+                showLoreTransferDialog = false
+                onImportLoreFromClipboard(mode)
+            },
+            onDismiss = {
+                showLoreTransferDialog = false
+                editorFocusRequestToken += 1
+            }
+        )
+    }
+
+    if (showCreateChapterDialog) {
         var title by remember { mutableStateOf("") }
         AlertDialog(
-            onDismissRequest = { showCreateFirstChapterDialog = false },
+            onDismissRequest = {
+                showCreateChapterDialog = false
+                editorFocusRequestToken += 1
+            },
             title = { Text("建立新章節 (.md)") },
             text = {
                 OutlinedTextField(
@@ -966,7 +1423,7 @@ fun EditorScreen(
                     enabled = title.isNotBlank(),
                     onClick = {
                         val trimmed = title.trim()
-                        showCreateFirstChapterDialog = false
+                        showCreateChapterDialog = false
                         onCreateFirstChapter(trimmed)
                     }
                 ) {
@@ -974,7 +1431,12 @@ fun EditorScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateFirstChapterDialog = false }) {
+                TextButton(
+                    onClick = {
+                        showCreateChapterDialog = false
+                        editorFocusRequestToken += 1
+                    }
+                ) {
                     Text("取消")
                 }
             }

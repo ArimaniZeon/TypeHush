@@ -7,7 +7,8 @@ enum class ReaderTheme(val displayName: String) {
     WARM_PAPER("護眼米紙"),
     EINK_LIGHT("墨水屏淺色"),
     SAGE_EYE_CARE("護眼豆沙綠"),
-    OLED_DARK("深夜純黑")
+    OLED_DARK("深夜純黑"),
+    POMERA_DARK("Pomera 墨黑")
 }
 
 @Serializable
@@ -37,6 +38,13 @@ enum class DoNotDisturbMode(
 }
 
 @Serializable
+data class DailyWritingRecord(
+    val dateKey: String,
+    val netWordsDelta: Int = 0,
+    val grossWordsAdded: Int = 0
+)
+
+@Serializable
 data class EditorSettings(
     val theme: ReaderTheme = ReaderTheme.WARM_PAPER,
     val fontFamily: EditorFontFamily = EditorFontFamily.SERIF,
@@ -47,6 +55,8 @@ data class EditorSettings(
     val typewriterMode: Boolean = true,
     val showWordCountInFullscreen: Boolean = true,
     val focusModeEnabled: Boolean = false,
+    val pomeraFocusMachineMode: Boolean = true,
+    val dailyWordGoal: Int = 2000,
     val doNotDisturbMode: DoNotDisturbMode = DoNotDisturbMode.OFF,
     val hideVirtualKeyboardWithHardwareKeyboard: Boolean = true,
     val hardwareKeyboardCjkCandidateNav: Boolean = true,
@@ -201,7 +211,9 @@ data class AppSettings(
     val aiProfiles: List<AiProfile> = AiProfile.defaultProfiles(),
     val activeAiProfileId: String = "gemini-2.5-flash",
     val lastOpenedFilePath: String? = null,
+    val lastSplitPaneFilePath: String? = null,
     val collapsedFolderPaths: Set<String> = emptySet(),
+    val dailyWritingHistory: Map<String, DailyWritingRecord> = emptyMap(),
     val update: UpdateConfig = UpdateConfig()
 ) {
     val activeAiProfile: AiProfile
