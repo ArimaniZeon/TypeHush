@@ -7,6 +7,22 @@
 
 ---
 
+## [v0.9.0] - 2027-01-01
+
+### 核心體驗升級與問題修復
+- **重寫專注模式為單一視圖原生移軸高斯模糊（徹底解決跳行與僅變淡色問題）**：
+  - 移除原先獨立的第二層 `TextView`（`NativeBlurMirrorText`）與無效的 Compose `.blur()` 遮罩——修正因 `EditText` 與 `TextView` 換行策略不同在長篇小說中產生的跳行／重疊錯位，以及上下文字僅變淡色而未真正模糊的問題。
+  - 改由 [`NovelEditText.onDraw()`](app/src/main/java/com/typehush/writer/ui/editor/NativeNovelEditText.kt) 直接從**同一份原生 `Layout`** 搭配 Android 12+ 硬體加速 `RenderNode` + `RenderEffect.createBlurEffect`（Android 8–11 降級為 `BlurMaskFilter`）即時繪製：僅保留中間三行（目前輸入行＋上下各一行）銳利清晰，三行之上與之下呈現微縮／移軸相片般的真實光學高斯模糊，且即使萬字長章也保證 0 像素錯位與流暢捲動。
+- **修復碼字期間誤跳 WebDAV 衝突與「手動同步」未即時儲存問題**：
+  - 修復「設定 → WebDAV」點擊同步策略卡片（`定時批次推送`／`禁止自動同步（僅手動同步）`／`即時同步`）或間隔選項時未立即儲存的問題，切換後立即生效，杜絕碼字中途背景偷同步打斷創作。
+  - 根治 WebDAV `PUT` 未回傳 `ETag`／`Last-Modified`（如堅果雲）所引發的假衝突：比對遠端內容 SHA-256 與上次同步基準（`lastSyncedSha256`），若遠端實際未異動則直接靜默上傳本地版本。
+  - **寫作同步優先以本地版本取代雲端**：碼字過程中手動按同步（`Ctrl+S` 或同步鈕）與定時推送均優先以本地最新稿件覆蓋雲端，絕不於創作中途跳出衝突彈窗打斷靈感。
+  - **衝突檢查改為僅在「啟動 App」或「從背景切回 App」時輕量執行**：偵測到雲端真的有其他裝置修改過的差異時才跳出提醒。
+- **升級 WebDAV 版本差異對比視窗（字元級明確高亮）**：
+  - 新增 [`TextDiffHelper`](app/src/main/java/com/typehush/writer/domain/TextDiffHelper.kt) 與新版 [`ConflictResolutionDialog`](app/src/main/java/com/typehush/writer/ui/components/ConflictResolutionDialog.kt)，自動摺疊大量相同段落並直接跳至差異處，以**綠色高亮標示本地新增／修改字詞**、**紅色高亮加刪除線標示雲端舊文**，無須左右翻頁找不同，並將「優先使用本地覆蓋雲端」設為首要操作。
+
+---
+
 ## [v0.8.1] - 2026-12-31
 
 ### 問題修復

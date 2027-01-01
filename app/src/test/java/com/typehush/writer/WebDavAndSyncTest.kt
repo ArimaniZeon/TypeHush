@@ -575,4 +575,132 @@ class WebDavAndSyncTest {
         assertEquals("第一章初稿\n新增本機段落（尚未同步）", remoteFiles["ch1.md"]?.first)
         assertEquals("第二章本機暫存", remoteFiles["ch2.md"]?.first)
     }
+
+    @Test
+    fun `no false conflict when WebDAV PUT omits ETag and remote still holds last synced baseline`() = runTest {
+        val noEtagPutServer = MockWebServer()
+        val stored = linkedMapOf<String, Pair<String, String>>() // path -> (content, propfindEtag)
+        var counter = 1
+        try {
+            noEtagPutServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val rawPath = URLDecoder.decode(request.path.orEmpty(), "UTF-8")
+                    val rel = rawPath.removePrefix("/dav/Novels").trim('/')
+                    return when (request.method) {
+                        "MKCOL" -> MockResponse().setResponseCode(201)
+                        "PUT" -> {
+                            val body = request.body.readUtf8()
+                            stored[rel] = body to "server-etag-${counter++}"
+                            // Intentionally omit ETag and Last-Modified headers (just like Jianguoyun)
+                            MockResponse().setResponseCode(201)
+                        }
+                        "PROPFIND" -> {
+                            val items = buildString {
+                                append("<d:response><d:href>/dav/Novels/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>")
+                                stored.forEach { (p, pair) ->
+                                    append("<d:response><d:href>/dav/Novels/$p</d:href><d:propstat><d:prop><d:resourcetype/><d:getetag>\"${pair.second}\"</d:getetag></d:prop></d:propstat></d:response>")
+                                }
+                            }
+                            MockResponse().setResponseCode(207)
+                                .setBody("""<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">$items</d:multistatus>""")
+                        }
+                        "GET" -> {
+                            val found = stored[rel]
+                            if (found != null) {
+                                MockResponse().setResponseCode(200)
+                                    .setHeader("ETag", "\"${found.second}\"")
+                                    .setBody(found.first)
+                            } else {
+                                MockResponse().setResponseCode(404)
+                            }
+                        }
+                        else -> MockResponse().setResponseCode(405)
+                    }
+                }
+            }
+            noEtagPutServer.start()
+
+            val config = WebDavConfig(
+                enabled = true,
+                serverUrl = noEtagPutServer.url("/dav").toString().trimEnd('/'),
+                username = "author",
+                password = "secret",
+                remoteRootPath = "/Novels"
+            )
+            val engine = WebDavSyncEngine(localRepo, WebDavClient())
+
+            // Initial upload (PUT omits ETag)
+            localRepo.writeFile("05.md", "原始 8994 字稿件")
+            val firstSync = engine.syncAll(config, preferLocalOnConflict = false)
+            assertEquals(1, firstSync.uploadedCount)
+            assertTrue(firstSync.conflicts.isEmpty())
+
+            // Local user writes 9 more characters; remote never actually changed
+            localRepo.writeFile("05.md", "原始 8994 字稿件，新增九個字內容")
+            val secondSync = engine.syncAll(config, preferLocalOnConflict = false)
+            assertTrue("Must not raise false conflict when remote matches baseline", secondSync.conflicts.isEmpty())
+            assertEquals(1, secondSync.uploadedCount)
+            assertEquals("原始 8994 字稿件，新增九個字內容", stored["05.md"]?.first)
+
+            // Foreground check must also return null when only local has edits
+            localRepo.writeFile("05.md", "原始 8994 字稿件，新增九個字內容，再補一句")
+            val fgCheckLocalOnly = engine.checkActiveFileCloudDiff(config, "05.md").getOrThrow()
+            assertEquals(null, fgCheckLocalOnly)
+        } finally {
+            noEtagPutServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `writing sync with preferLocalOnConflict overwrites cloud cleanly while foreground check surfaces genuine remote edit`() = runTest {
+        val engine = WebDavSyncEngine(localRepo, WebDavClient())
+        val config = testConfig()
+
+        localRepo.writeFile("05.md", "第一版內容")
+        engine.syncAll(config)
+
+        // Another device edits remote while local also edits
+        localRepo.writeFile("05.md", "本地最新創作版本")
+        remoteFiles["05.md"] = "電腦端修改的雲端版本" to "etag-other-device"
+
+        // Foreground check surfaces genuine remote diff before writing
+        val fgConflict = engine.checkActiveFileCloudDiff(config, "05.md").getOrThrow()
+        assertTrue(fgConflict != null)
+        assertEquals("本地最新創作版本", fgConflict!!.localContent)
+        assertEquals("電腦端修改的雲端版本", fgConflict.remoteContent)
+
+        // Writing/manual sync with preferLocalOnConflict = true replaces cloud with local without interrupting
+        val localWinSync = engine.syncAll(config, preferLocalOnConflict = true)
+        assertTrue(localWinSync.conflicts.isEmpty())
+        assertEquals(1, localWinSync.uploadedCount)
+        assertEquals("本地最新創作版本", remoteFiles["05.md"]?.first)
+    }
+
+    @Test
+    fun `TextDiffHelper collapses unchanged lines and highlights exact changed words inline`() {
+        val remote = (1..20).joinToString("\n") { i ->
+            if (i == 12) "凜華早就知道，但還是裝模作樣，跟隨眾人吃驚。" else "第 $i 行完全相同的長篇段落。"
+        }
+        val local = (1..20).joinToString("\n") { i ->
+            if (i == 12) "凜華早就知道，但還是裝模作樣，跟隨眾位役者同樣大吃一驚。" else "第 $i 行完全相同的長篇段落。"
+        }
+
+        val diff = com.typehush.writer.domain.TextDiffHelper.computeDiff(localText = local, remoteText = remote)
+        assertTrue(!diff.isIdentical)
+        assertEquals(1, diff.hunks.size)
+        assertEquals(10, diff.hunks.first().skippedBeforeCount) // lines 1..10 skipped, line 11 kept as context
+
+        val remoteRemoved = diff.hunks.first().lines.first { it.kind == com.typehush.writer.domain.DiffLineKind.REMOTE_REMOVED }
+        val localAdded = diff.hunks.first().lines.first { it.kind == com.typehush.writer.domain.DiffLineKind.LOCAL_ADDED }
+        assertEquals(12, remoteRemoved.lineNumber)
+        assertEquals(12, localAdded.lineNumber)
+
+        val remoteChangedText = remoteRemoved.segments.filter { it.isChanged }.joinToString("") { it.text }
+        val localChangedText = localAdded.segments.filter { it.isChanged }.joinToString("") { it.text }
+        assertEquals("人吃", remoteChangedText)
+        assertEquals("位役者同樣大吃一", localChangedText)
+
+        assertTrue(com.typehush.writer.domain.TextDiffHelper.computeDiff(local, local).isIdentical)
+    }
 }
+

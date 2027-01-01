@@ -147,6 +147,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var updateDownloadJob: Job? = null
     private var librarySearchJob: Job? = null
     private var webDavBrowseJob: Job? = null
+    private var foregroundCheckJob: Job? = null
+    private var lastForegroundCheckAtMillis: Long = 0L
     private var activeBrowserConfig: WebDavConfig? = null
 
     private val timeFormatter = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -176,13 +178,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             openFile(targetPath)
         }
         reconcileWebDavSyncScheduler(settings.webDav)
-        // Only run automatic startup sync in REALTIME mode; INTERVAL and MANUAL_ONLY modes
-        // preserve WebDAV quota and immediately load local edits from disk without network traffic.
-        if (settings.webDav.allowsAutomaticStartupSync && syncEngine.validateSyncScope(settings.webDav) == null) {
-            syncAllWebDav(silent = true)
+
+        if (syncEngine.validateSyncScope(settings.webDav) == null) {
+            if (settings.webDav.allowsAutomaticStartupSync) {
+                syncAllWebDav(silent = true, preferLocalOnConflict = false)
+            } else if (targetPath != null) {
+                // In MANUAL_ONLY / INTERVAL modes, never interrupt mid-writing — only check
+                // the active file on app startup or foreground resume to surface genuine cloud diffs.
+                checkActiveFileCloudDiffOnForeground(force = true, explicitPath = targetPath)
+            }
         }
         if (settings.update.autoCheckOnStartup) {
             checkForUpdates(manual = false)
+        }
+    }
+
+    /**
+     * Called ONLY when the user returns to TypeHush from background/another app.
+     * Performs a lightweight single-file check on the currently open chapter so genuine
+     * cloud changes from another device are surfaced with highlighted diff before writing.
+     */
+    fun onAppForegrounded() {
+        checkActiveFileCloudDiffOnForeground(force = false)
+    }
+
+    private fun checkActiveFileCloudDiffOnForeground(
+        force: Boolean,
+        explicitPath: String? = null
+    ) {
+        val state = _uiState.value
+        val config = state.settings.webDav
+        val targetPath = explicitPath ?: state.activeFilePath ?: return
+        if (syncEngine.validateSyncScope(config) != null) return
+        if (state.isSyncing || state.showSettings || state.conflicts.isNotEmpty()) return
+
+        val now = System.currentTimeMillis()
+        if (!force && now - lastForegroundCheckAtMillis < 10_000L) return
+        lastForegroundCheckAtMillis = now
+
+        foregroundCheckJob?.cancel()
+        foregroundCheckJob = viewModelScope.launch {
+            flushSaveNow()
+            val result = syncEngine.checkActiveFileCloudDiff(config, targetPath)
+            result.onSuccess { conflict ->
+                if (conflict != null) {
+                    _uiState.update { cur ->
+                        cur.copy(
+                            conflicts = (cur.conflicts + conflict).distinctBy { it.relativePath }
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -613,7 +659,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun syncAllWebDav(silent: Boolean = false) {
+    fun syncAllWebDav(
+        silent: Boolean = false,
+        preferLocalOnConflict: Boolean = true
+    ) {
         val config = _uiState.value.settings.webDav
         val scopeError = syncEngine.validateSyncScope(config)
         if (scopeError != null) {
@@ -631,7 +680,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (_uiState.value.isSyncing) return@launch
             flushSaveNow()
             _uiState.update { it.copy(isSyncing = true) }
-            val summary = syncEngine.syncAll(config)
+            val summary = syncEngine.syncAll(
+                config = config,
+                preferLocalOnConflict = preferLocalOnConflict
+            )
             val tree = localRepo.loadTree()
 
             // Reload active file if updated from remote, or open first synced file if workspace was empty
@@ -686,7 +738,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             flushSaveNow()
             _uiState.update { it.copy(isSyncing = true) }
-            val result = syncEngine.syncSingleFile(config, path)
+            // During active writing, local version takes priority over cloud (no mid-writing conflict popups)
+            val result = syncEngine.syncSingleFile(config, path, preferLocalOnConflict = true)
             val tree = localRepo.loadTree()
             result.onSuccess { conflict ->
                 val stamp = timeFormatter.format(Date())
@@ -707,7 +760,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Low-traffic batch push for INTERVAL mode: uploads ONLY files that have local modifications
-     * or are local-only, avoiding full-drive recursive PROPFIND directory scans.
+     * or are local-only, prioritizing local edits over cloud without interrupting active writing.
      */
     private suspend fun pushPendingFilesToWebDav(config: WebDavConfig, pendingPaths: List<String>) {
         if (pendingPaths.isEmpty() || _uiState.value.isSyncing) return
@@ -718,7 +771,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         for (path in pendingPaths) {
             if (!localRepo.fileExists(path)) continue
-            val result = syncEngine.syncSingleFile(config, path)
+            val result = syncEngine.syncSingleFile(config, path, preferLocalOnConflict = true)
             result.onSuccess { conflict ->
                 if (conflict != null) {
                     newConflicts.add(conflict)

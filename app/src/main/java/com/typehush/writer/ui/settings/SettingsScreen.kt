@@ -676,7 +676,15 @@ private fun WebDavSettingsTab(
                         color = if (isSelected) palette.accent else palette.divider,
                         shape = RoundedCornerShape(10.dp)
                     )
-                    .clickable { syncMode = mode }
+                    .clickable {
+                        syncMode = mode
+                        onSave(
+                            currentDraft().copy(
+                                syncMode = mode,
+                                autoSyncEnabled = mode != WebDavSyncMode.MANUAL_ONLY
+                            )
+                        )
+                    }
             ) {
                 Row(
                     modifier = Modifier
@@ -753,7 +761,10 @@ private fun WebDavSettingsTab(
                         WebDavConfig.PRESET_INTERVAL_MINUTES.forEach { preset ->
                             FilterChip(
                                 selected = syncIntervalMinutes == preset,
-                                onClick = { syncIntervalMinutes = preset },
+                                onClick = {
+                                    syncIntervalMinutes = preset
+                                    onSave(currentDraft().copy(syncIntervalMinutes = preset))
+                                },
                                 label = { Text("${preset}分", fontSize = 12.sp, maxLines = 1) }
                             )
                         }
@@ -761,6 +772,9 @@ private fun WebDavSettingsTab(
                     Slider(
                         value = syncIntervalMinutes.toFloat().coerceIn(1f, 120f),
                         onValueChange = { syncIntervalMinutes = it.roundToInt().coerceIn(1, 120) },
+                        onValueChangeFinished = {
+                            onSave(currentDraft().copy(syncIntervalMinutes = syncIntervalMinutes))
+                        },
                         valueRange = 1f..120f
                     )
                     Text(

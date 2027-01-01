@@ -311,7 +311,6 @@ class WebDavClient(
             }
             val etag = response.header("ETag")?.trim()?.trim('"')
             val lastMod = parseHttpDate(response.header("Last-Modified"))
-                .takeIf { it > 0L } ?: System.currentTimeMillis()
             WebDavUploadResult(etag = etag, lastModified = lastMod)
         }
     }

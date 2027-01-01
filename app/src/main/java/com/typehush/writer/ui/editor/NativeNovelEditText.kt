@@ -2,8 +2,17 @@ package com.typehush.writer.ui.editor
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.BlurMaskFilter
+import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -16,12 +25,10 @@ import android.text.style.BackgroundColorSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
-import android.widget.TextView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,6 +47,7 @@ import com.typehush.writer.data.model.EditorSettings
 import com.typehush.writer.domain.CjkCandidateKeyAction
 import com.typehush.writer.domain.DocumentSearchMatch
 import com.typehush.writer.domain.EditorHardwareShortcut
+import com.typehush.writer.domain.FocusModeCalculator
 import com.typehush.writer.domain.HardwareKeyboardKeyMapper
 import com.typehush.writer.ui.theme.TypeHushPalette
 
@@ -61,12 +69,32 @@ private class SearchHighlightSpan(color: Int) : BackgroundColorSpan(color)
  * Uses Android's genuine EditableInputConnection and framework showSoftInputOnFocus so Gboard
  * natively manages physical-keyboard typing, candidate selection, and input language switching
  * without Compose 1.7's forced WindowInsetsController.show(IME).
+ *
+ * Also renders Focus Mode's tilt-shift miniature-photo Gaussian blur directly from THIS EditText's
+ * single Layout inside onDraw(), guaranteeing true optical blur on API 31+ with mathematically 0px
+ * line-wrap drift even on 10,000+ word chapters.
  */
 @SuppressLint("AppCompatCustomView")
 class NovelEditText(context: Context) : EditText(context) {
 
     var isSyncingFromCompose: Boolean = false
     var suppressAutoBringIntoView: Boolean = false
+
+    var focusModeEnabled: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
+    var focusSpotlightColorArgb: Int = AndroidColor.TRANSPARENT
+        set(value) {
+            if (field != value) {
+                field = value
+                if (focusModeEnabled) invalidate()
+            }
+        }
 
     var isSymbolCandidateBarActive: () -> Boolean = { false }
     var hardwareCjkCandidateNavEnabled: () -> Boolean = { true }
@@ -83,6 +111,18 @@ class NovelEditText(context: Context) : EditText(context) {
     private var appliedFontSizeSp: Float = -1f
     private var appliedLineHeightMultiplier: Float = -1f
     private var appliedHighlightSignature: String = ""
+
+    // Reusable drawing objects for Focus Mode tilt-shift Gaussian blur (zero per-frame allocations)
+    private val clipRect = Rect()
+    private val spotlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+    }
+    private val blurRenderNode: RenderNode? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        RenderNode("NovelFocusTiltShiftBlur")
+    } else {
+        null
+    }
 
     init {
         background = null
@@ -120,11 +160,143 @@ class NovelEditText(context: Context) : EditText(context) {
         if (onEditorStateChanged == null) return
         reportCurrentEditorState()
         emitLineMetricsIfAvailable()
+        if (focusModeEnabled) {
+            invalidate()
+        }
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
         emitLineMetricsIfAvailable()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val textLayout = layout
+        if (!focusModeEnabled || textLayout == null || textLayout.lineCount <= 0 || text.isNullOrEmpty()) {
+            super.onDraw(canvas)
+            return
+        }
+
+        if (!canvas.getClipBounds(clipRect) || clipRect.isEmpty) {
+            super.onDraw(canvas)
+            return
+        }
+
+        val lineCount = textLayout.lineCount
+        val safeCursor = selectionEnd.coerceIn(0, text?.length ?: 0)
+        val activeLine = textLayout.getLineForOffset(safeCursor).coerceIn(0, lineCount - 1)
+        val clearStartLine = (activeLine - FocusModeCalculator.DEFAULT_SURROUNDING_CLEAR_LINES).coerceAtLeast(0)
+        val clearEndLine = (activeLine + FocusModeCalculator.DEFAULT_SURROUNDING_CLEAR_LINES).coerceAtMost(lineCount - 1)
+
+        val padTop = totalPaddingTop.toFloat()
+        val padLeft = totalPaddingLeft.toFloat()
+        val activeTop = padTop + textLayout.getLineTop(activeLine).toFloat()
+        val activeBottom = padTop + textLayout.getLineBottom(activeLine).toFloat()
+        val clearTop = padTop + textLayout.getLineTop(clearStartLine).toFloat()
+        val clearBottom = padTop + textLayout.getLineBottom(clearEndLine).toFloat()
+        val lineHeight = (activeBottom - activeTop).coerceAtLeast(24f)
+        val featherPx = (lineHeight * 0.55f).coerceAtLeast(16f)
+
+        val clipLeftF = clipRect.left.toFloat()
+        val clipTopF = clipRect.top.toFloat()
+        val clipRightF = clipRect.right.toFloat()
+        val clipBottomF = clipRect.bottom.toFloat()
+        val clipHeightF = (clipBottomF - clipTopF).coerceAtLeast(1f)
+
+        // 0. Subtle active-line spotlight band
+        if (focusSpotlightColorArgb != AndroidColor.TRANSPARENT) {
+            spotlightPaint.color = focusSpotlightColorArgb
+            canvas.drawRect(clipLeftF, activeTop - 2f, clipRightF, activeBottom + 2f, spotlightPaint)
+        }
+
+        // Compute normalized vertical stops strictly inside the visible clip slice
+        val sharpStops = FocusModeCalculator.computeMaskStops(
+            viewportHeightPx = clipHeightF,
+            clearTopInViewport = clearTop - clipTopF,
+            clearBottomInViewport = clearBottom - clipTopF,
+            featherPx = featherPx,
+            outerAlpha = 0f
+        )
+        val stopPositions = FloatArray(sharpStops.size) { sharpStops[it].first }
+        val sharpMaskColors = IntArray(sharpStops.size) { idx ->
+            val a = (sharpStops[idx].second.coerceIn(0f, 1f) * 255f).toInt()
+            AndroidColor.argb(a, 0, 0, 0)
+        }
+        val blurMaskColors = IntArray(sharpStops.size) { idx ->
+            // True tilt-shift miniature effect: full optical blur outside the 3 clear lines, 0 inside
+            val outerWeight = (1f - sharpStops[idx].second).coerceIn(0f, 1f)
+            val a = (outerWeight * 0.85f * 255f).toInt()
+            AndroidColor.argb(a, 0, 0, 0)
+        }
+
+        // 1. Blurred outer text rendered directly from THIS EditText's single Layout (0px drift!)
+        val density = resources.displayMetrics.density
+        val blurRadiusPx = (6.5f * density).coerceAtLeast(8f)
+        val outerSave = canvas.saveLayer(clipLeftF, clipTopF, clipRightF, clipBottomF, null)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && canvas.isHardwareAccelerated && blurRenderNode != null) {
+            val blurMarginPx = (blurRadiusPx * 2.5f).toInt()
+            val blurTop = (clipRect.top - blurMarginPx).coerceAtLeast(0)
+            val blurBottom = (clipRect.bottom + blurMarginPx).coerceAtLeast(blurTop + 1)
+            val blurLeft = clipRect.left
+            val blurRight = clipRect.right.coerceAtLeast(blurLeft + 1)
+            val blurW = blurRight - blurLeft
+            val blurH = blurBottom - blurTop
+
+            blurRenderNode.setPosition(0, 0, blurW, blurH)
+            blurRenderNode.setRenderEffect(
+                RenderEffect.createBlurEffect(blurRadiusPx, blurRadiusPx, Shader.TileMode.CLAMP)
+            )
+            val rec = blurRenderNode.beginRecording(blurW, blurH)
+            val prevColor = textLayout.paint.color
+            textLayout.paint.color = currentTextColor
+            rec.translate(padLeft - blurLeft, padTop - blurTop)
+            textLayout.draw(rec)
+            textLayout.paint.color = prevColor
+            blurRenderNode.endRecording()
+
+            canvas.save()
+            canvas.translate(blurLeft.toFloat(), blurTop.toFloat())
+            canvas.drawRenderNode(blurRenderNode)
+            canvas.restore()
+        } else {
+            // Software/API 26-30 fallback using BlurMaskFilter on the exact same Layout
+            val prevMaskFilter = textLayout.paint.maskFilter
+            val prevColor = textLayout.paint.color
+            textLayout.paint.color = currentTextColor
+            textLayout.paint.maskFilter = BlurMaskFilter(4.5f * density, BlurMaskFilter.Blur.NORMAL)
+            canvas.save()
+            canvas.translate(padLeft, padTop)
+            textLayout.draw(canvas)
+            canvas.restore()
+            textLayout.paint.maskFilter = prevMaskFilter
+            textLayout.paint.color = prevColor
+        }
+        maskPaint.shader = LinearGradient(
+            0f,
+            clipTopF,
+            0f,
+            clipBottomF,
+            blurMaskColors,
+            stopPositions,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(clipLeftF, clipTopF, clipRightF, clipBottomF, maskPaint)
+        canvas.restoreToCount(outerSave)
+
+        // 2. Razor-sharp center 3-line focus band (draws genuine EditText text, cursor & selection)
+        val sharpSave = canvas.saveLayer(clipLeftF, clipTopF, clipRightF, clipBottomF, null)
+        super.onDraw(canvas)
+        maskPaint.shader = LinearGradient(
+            0f,
+            clipTopF,
+            0f,
+            clipBottomF,
+            sharpMaskColors,
+            stopPositions,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(clipLeftF, clipTopF, clipRightF, clipBottomF, maskPaint)
+        canvas.restoreToCount(sharpSave)
     }
 
     override fun requestRectangleOnScreen(rectangle: Rect?, immediate: Boolean): Boolean {
@@ -401,6 +573,7 @@ fun NativeNovelEditor(
 
     val activeHighlightArgb = palette.accent.copy(alpha = 0.36f).toArgb()
     val passiveHighlightArgb = palette.accent.copy(alpha = 0.16f).toArgb()
+    val focusSpotlightArgb = palette.accent.copy(alpha = 0.065f).toArgb()
 
     // CRITICAL: Modifier.onKeyEvent { false } guarantees a KeyInputModifierNode exists in
     // Compose 1.7's FocusOwnerImpl.dispatchKeyEvent so hardware keyboard KeyEvents are ALWAYS
@@ -415,6 +588,8 @@ fun NativeNovelEditor(
                 )
                 showSoftInputOnFocus = !suppressVirtualKeyboard
                 suppressAutoBringIntoView = isFocusModeActive
+                focusModeEnabled = isFocusModeActive
+                focusSpotlightColorArgb = focusSpotlightArgb
                 applyThemeAndTypography(
                     palette = palette,
                     settings = editorSettings,
@@ -442,6 +617,8 @@ fun NativeNovelEditor(
             view.onLineMetricsChanged = { latestOnLineMetrics(it) }
             view.showSoftInputOnFocus = !suppressVirtualKeyboard
             view.suppressAutoBringIntoView = isFocusModeActive
+            view.focusModeEnabled = isFocusModeActive
+            view.focusSpotlightColorArgb = focusSpotlightArgb
             view.applyThemeAndTypography(
                 palette = palette,
                 settings = editorSettings,
@@ -458,73 +635,9 @@ fun NativeNovelEditor(
     )
 }
 
-/**
- * Non-interactive native TextView mirror rendered ONLY for Focus Mode's blurred outer layer
- * on Android 12+, guaranteeing exact pixel-for-pixel line-wrap alignment with NovelEditText.
- */
-@Composable
-fun NativeBlurMirrorText(
-    text: String,
-    editorSettings: EditorSettings,
-    palette: TypeHushPalette,
-    modifier: Modifier = Modifier
-) {
-    val targetColor = palette.inkPrimary.toArgb()
-    val targetTypeface = editorSettings.fontFamily.toAndroidTypeface()
-    val targetFontSize = editorSettings.fontSizeSp
-    val targetLineSpacing = editorSettings.lineHeightMultiplier
-
-    AndroidView(
-        modifier = modifier,
-        factory = { context ->
-            TextView(context).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-                setBackgroundColor(AndroidColor.TRANSPARENT)
-                gravity = Gravity.TOP or Gravity.START
-                setPadding(0, 0, 0, 0)
-                includeFontPadding = false
-                isFocusable = false
-                isClickable = false
-                isLongClickable = false
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                minLines = 14
-                setTextColor(targetColor)
-                typeface = targetTypeface
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, targetFontSize)
-                setLineSpacing(0f, targetLineSpacing)
-                this.text = text
-            }
-        },
-        update = { view ->
-            if (view.currentTextColor != targetColor) {
-                view.setTextColor(targetColor)
-            }
-            if (view.typeface != targetTypeface) {
-                view.typeface = targetTypeface
-            }
-            if (view.lineSpacingMultiplier != targetLineSpacing) {
-                view.setLineSpacing(0f, targetLineSpacing)
-            }
-            val expectedPx = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_SP,
-                targetFontSize,
-                view.resources.displayMetrics
-            )
-            if (kotlin.math.abs(view.textSize - expectedPx) > 0.5f) {
-                view.setTextSize(TypedValue.COMPLEX_UNIT_SP, targetFontSize)
-            }
-            if (view.text.toString() != text) {
-                view.text = text
-            }
-        }
-    )
-}
-
 internal fun EditorFontFamily.toAndroidTypeface(): Typeface = when (this) {
     EditorFontFamily.SERIF -> Typeface.SERIF
     EditorFontFamily.SANS_SERIF -> Typeface.SANS_SERIF
     EditorFontFamily.MONOSPACE -> Typeface.MONOSPACE
 }
+

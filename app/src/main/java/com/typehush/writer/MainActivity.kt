@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var hardwareKeyboardMonitor: HardwareKeyboardMonitor
     private val systemImeStatus = MutableStateFlow(SystemImeStatus())
     private var imeSettingsObserver: ContentObserver? = null
+    private var wentToBackground: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -129,6 +130,14 @@ class MainActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (wentToBackground) {
+            wentToBackground = false
+            viewModel.onAppForegrounded()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         hardwareKeyboardMonitor.refresh()
@@ -139,6 +148,11 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         viewModel.flushLocalSaveImmediately()
         super.onPause()
+    }
+
+    override fun onStop() {
+        wentToBackground = true
+        super.onStop()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

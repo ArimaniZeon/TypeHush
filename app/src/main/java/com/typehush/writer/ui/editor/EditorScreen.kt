@@ -1,6 +1,5 @@
 package com.typehush.writer.ui.editor
 
-import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -73,21 +72,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -95,7 +84,6 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -106,7 +94,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.typehush.writer.data.input.SystemImeStatus
@@ -608,124 +595,15 @@ fun EditorScreen(
                     )
                 }
             } else {
-                val featherPx = with(density) { 14.dp.toPx() }
-                val supportsGpuBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-
-                // Layer 0 (Focus Mode): Subtle centered active-line spotlight highlight
-                if (isFocusModeActive && focusBandMetrics != null && viewportHeightPx > 0) {
-                    val activeTop = focusBandMetrics.viewportActiveTop(topSpacerPx, scrollState.value.toFloat())
-                    val activeBottom = focusBandMetrics.viewportActiveBottom(topSpacerPx, scrollState.value.toFloat())
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .drawWithContent {
-                                val top = activeTop.coerceIn(0f, size.height)
-                                val bottom = activeBottom.coerceIn(top, size.height)
-                                if (bottom > top) {
-                                    drawRect(
-                                        color = palette.accent.copy(alpha = 0.065f),
-                                        topLeft = Offset(0f, top - 2f),
-                                        size = Size(size.width, (bottom - top) + 4f)
-                                    )
-                                }
-                            }
-                    )
-                }
-
-                // Layer 1 (Focus Mode on Android 12+): True Gaussian-blurred outer text layer
-                // strictly outside the 3-line clear focus band (active line +/- 1 line).
-                if (isFocusModeActive && supportsGpuBlur && focusBandMetrics != null && viewportHeightPx > 0) {
-                    val clearTop = focusBandMetrics.viewportClearTop(topSpacerPx, scrollState.value.toFloat())
-                    val clearBottom = focusBandMetrics.viewportClearBottom(topSpacerPx, scrollState.value.toFloat())
-                    val inverseStops = FocusModeCalculator.computeMaskStops(
-                        viewportHeightPx = viewportHeightPx.toFloat(),
-                        clearTopInViewport = clearTop,
-                        clearBottomInViewport = clearBottom,
-                        featherPx = featherPx,
-                        outerAlpha = 0f
-                    ).map { (pos, sharpAlpha) ->
-                        pos to Color.Black.copy(alpha = (1f - sharpAlpha).coerceIn(0f, 1f))
-                    }.toTypedArray()
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = Brush.verticalGradient(*inverseStops),
-                                    blendMode = BlendMode.DstIn
-                                )
-                            }
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .layout { measurable, constraints ->
-                                    val placeable = measurable.measure(
-                                        constraints.copy(maxHeight = Constraints.Infinity)
-                                    )
-                                    layout(constraints.maxWidth, constraints.maxHeight) {
-                                        placeable.place(0, -scrollState.value)
-                                    }
-                                }
-                                .padding(horizontal = editorSettings.horizontalPaddingDp.dp)
-                                .blur(radius = 4.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-                                .graphicsLayer { alpha = 0.48f }
-                        ) {
-                            Spacer(modifier = Modifier.height(topSpacerDp))
-                            NativeBlurMirrorText(
-                                text = textFieldValue.text,
-                                editorSettings = editorSettings,
-                                palette = palette,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(bottomSpacerDp))
-                        }
-                    }
-                }
-
-                // Layer 2: Real interactive Android native EditText (sharp inside active line +/- 1 line;
-                // smoothly masked out into the blurred layer above/below in Focus Mode)
-                val focusMaskModifier = if (isFocusModeActive && focusBandMetrics != null && viewportHeightPx > 0) {
-                    val clearTop = focusBandMetrics.viewportClearTop(topSpacerPx, scrollState.value.toFloat())
-                    val clearBottom = focusBandMetrics.viewportClearBottom(topSpacerPx, scrollState.value.toFloat())
-                    val sharpStops = FocusModeCalculator.computeMaskStops(
-                        viewportHeightPx = viewportHeightPx.toFloat(),
-                        clearTopInViewport = clearTop,
-                        clearBottomInViewport = clearBottom,
-                        featherPx = featherPx,
-                        outerAlpha = if (supportsGpuBlur) 0f else 0.20f
-                    ).map { (pos, alpha) ->
-                        pos to Color.Black.copy(alpha = alpha)
-                    }.toTypedArray()
-
-                    Modifier
-                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.verticalGradient(*sharpStops),
-                                blendMode = BlendMode.DstIn
-                            )
-                        }
-                } else {
-                    Modifier
-                }
-
-                Box(
+                // Single-view native EditText: handles both normal writing and Focus Mode's
+                // GPU RenderEffect tilt-shift blur from ONE Layout (zero line-wrap drift).
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(focusMaskModifier)
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = editorSettings.horizontalPaddingDp.dp)
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(scrollState)
-                            .padding(horizontal = editorSettings.horizontalPaddingDp.dp)
-                    ) {
-                        Spacer(modifier = Modifier.height(topSpacerDp))
+                    Spacer(modifier = Modifier.height(topSpacerDp))
 
                         NativeNovelEditor(
                             textFieldValue = textFieldValue,
@@ -828,7 +706,6 @@ fun EditorScreen(
                                 }
                         )
                     }
-                }
             }
 
             // Ultra-minimal floating control pill shown ONLY in Fullscreen Mode

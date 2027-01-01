@@ -31,7 +31,10 @@ class WebDavSyncEngine(
         return null
     }
 
-    suspend fun syncAll(config: WebDavConfig): SyncSummary {
+    suspend fun syncAll(
+        config: WebDavConfig,
+        preferLocalOnConflict: Boolean = false
+    ): SyncSummary {
         validateSyncScope(config)?.let { reason ->
             return SyncSummary(errors = listOf(reason))
         }
@@ -104,31 +107,45 @@ class WebDavSyncEngine(
                         val localSha = LocalNovelRepository.sha256(localContent)
 
                         if (record == null) {
-                            // Never synced before -> fetch remote to check if identical or conflict
-                            val remoteDownload = webDavClient.downloadFile(config, path)
-                            val remoteSha = LocalNovelRepository.sha256(remoteDownload.content)
-                            if (localSha == remoteSha) {
+                            if (preferLocalOnConflict) {
+                                // Writing/manual sync prioritizes local edits over remote without interrupting
+                                val uploadRes = webDavClient.uploadFile(config, path, localContent)
                                 updatedRecords[path] = SyncRecord(
                                     relativePath = path,
                                     lastSyncedSha256 = localSha,
-                                    remoteEtag = remoteDownload.etag ?: remoteRes.etag,
-                                    remoteLastModified = remoteDownload.lastModified.takeIf { it > 0L }
-                                        ?: remoteRes.lastModified,
+                                    remoteEtag = uploadRes.etag ?: remoteRes.etag,
+                                    remoteLastModified = uploadRes.lastModified.takeIf { it > 0L } ?: remoteRes.lastModified,
                                     localLastModified = localNode.lastModified,
                                     syncedAt = System.currentTimeMillis()
                                 )
+                                uploaded++
                             } else {
-                                conflicts.add(
-                                    SyncConflict(
+                                // Never synced before -> fetch remote to check if identical or conflict
+                                val remoteDownload = webDavClient.downloadFile(config, path)
+                                val remoteSha = LocalNovelRepository.sha256(remoteDownload.content)
+                                if (localSha == remoteSha) {
+                                    updatedRecords[path] = SyncRecord(
                                         relativePath = path,
-                                        localContent = localContent,
-                                        remoteContent = remoteDownload.content,
-                                        localLastModified = localNode.lastModified,
+                                        lastSyncedSha256 = localSha,
+                                        remoteEtag = remoteDownload.etag ?: remoteRes.etag,
                                         remoteLastModified = remoteDownload.lastModified.takeIf { it > 0L }
                                             ?: remoteRes.lastModified,
-                                        remoteEtag = remoteDownload.etag ?: remoteRes.etag
+                                        localLastModified = localNode.lastModified,
+                                        syncedAt = System.currentTimeMillis()
                                     )
-                                )
+                                } else {
+                                    conflicts.add(
+                                        SyncConflict(
+                                            relativePath = path,
+                                            localContent = localContent,
+                                            remoteContent = remoteDownload.content,
+                                            localLastModified = localNode.lastModified,
+                                            remoteLastModified = remoteDownload.lastModified.takeIf { it > 0L }
+                                                ?: remoteRes.lastModified,
+                                            remoteEtag = remoteDownload.etag ?: remoteRes.etag
+                                        )
+                                    )
+                                }
                             }
                         } else {
                             val localChanged = localSha != record.lastSyncedSha256
@@ -139,13 +156,14 @@ class WebDavSyncEngine(
                                     // Already in sync
                                 }
 
-                                localChanged && !remoteChanged -> {
+                                localChanged && (!remoteChanged || preferLocalOnConflict) -> {
                                     val uploadRes = webDavClient.uploadFile(config, path, localContent)
                                     updatedRecords[path] = SyncRecord(
                                         relativePath = path,
                                         lastSyncedSha256 = localSha,
                                         remoteEtag = uploadRes.etag ?: remoteRes.etag,
-                                        remoteLastModified = uploadRes.lastModified,
+                                        remoteLastModified = uploadRes.lastModified.takeIf { it > 0L }
+                                            ?: remoteRes.lastModified,
                                         localLastModified = localNode.lastModified,
                                         syncedAt = System.currentTimeMillis()
                                     )
@@ -154,24 +172,9 @@ class WebDavSyncEngine(
 
                                 !localChanged && remoteChanged -> {
                                     val remoteDownload = webDavClient.downloadFile(config, path)
-                                    val localMod = localRepo.writeFile(path, remoteDownload.content)
-                                    updatedRecords[path] = SyncRecord(
-                                        relativePath = path,
-                                        lastSyncedSha256 = LocalNovelRepository.sha256(remoteDownload.content),
-                                        remoteEtag = remoteDownload.etag ?: remoteRes.etag,
-                                        remoteLastModified = remoteDownload.lastModified.takeIf { it > 0L }
-                                            ?: remoteRes.lastModified,
-                                        localLastModified = localMod,
-                                        syncedAt = System.currentTimeMillis()
-                                    )
-                                    downloaded++
-                                }
-
-                                else -> {
-                                    // Both local and remote changed -> verify content difference
-                                    val remoteDownload = webDavClient.downloadFile(config, path)
                                     val remoteSha = LocalNovelRepository.sha256(remoteDownload.content)
-                                    if (localSha == remoteSha) {
+                                    if (remoteSha == localSha) {
+                                        // Remote ETag/timestamp shifted without actual text change
                                         updatedRecords[path] = SyncRecord(
                                             relativePath = path,
                                             lastSyncedSha256 = localSha,
@@ -182,17 +185,64 @@ class WebDavSyncEngine(
                                             syncedAt = System.currentTimeMillis()
                                         )
                                     } else {
-                                        conflicts.add(
-                                            SyncConflict(
+                                        val localMod = localRepo.writeFile(path, remoteDownload.content)
+                                        updatedRecords[path] = SyncRecord(
+                                            relativePath = path,
+                                            lastSyncedSha256 = remoteSha,
+                                            remoteEtag = remoteDownload.etag ?: remoteRes.etag,
+                                            remoteLastModified = remoteDownload.lastModified.takeIf { it > 0L }
+                                                ?: remoteRes.lastModified,
+                                            localLastModified = localMod,
+                                            syncedAt = System.currentTimeMillis()
+                                        )
+                                        downloaded++
+                                    }
+                                }
+
+                                else -> {
+                                    // Both local and remote appear changed -> verify true content SHA-256
+                                    val remoteDownload = webDavClient.downloadFile(config, path)
+                                    val remoteSha = LocalNovelRepository.sha256(remoteDownload.content)
+                                    when {
+                                        localSha == remoteSha -> {
+                                            updatedRecords[path] = SyncRecord(
                                                 relativePath = path,
-                                                localContent = localContent,
-                                                remoteContent = remoteDownload.content,
-                                                localLastModified = localNode.lastModified,
+                                                lastSyncedSha256 = localSha,
+                                                remoteEtag = remoteDownload.etag ?: remoteRes.etag,
                                                 remoteLastModified = remoteDownload.lastModified.takeIf { it > 0L }
                                                     ?: remoteRes.lastModified,
-                                                remoteEtag = remoteDownload.etag ?: remoteRes.etag
+                                                localLastModified = localNode.lastModified,
+                                                syncedAt = System.currentTimeMillis()
                                             )
-                                        )
+                                        }
+                                        // False-positive remote change (e.g. server omitted ETag on PUT):
+                                        // remote still holds our exact last-synced baseline -> safe to upload local!
+                                        remoteSha == record.lastSyncedSha256 -> {
+                                            val uploadRes = webDavClient.uploadFile(config, path, localContent)
+                                            updatedRecords[path] = SyncRecord(
+                                                relativePath = path,
+                                                lastSyncedSha256 = localSha,
+                                                remoteEtag = uploadRes.etag ?: remoteRes.etag,
+                                                remoteLastModified = uploadRes.lastModified.takeIf { it > 0L }
+                                                    ?: remoteRes.lastModified,
+                                                localLastModified = localNode.lastModified,
+                                                syncedAt = System.currentTimeMillis()
+                                            )
+                                            uploaded++
+                                        }
+                                        else -> {
+                                            conflicts.add(
+                                                SyncConflict(
+                                                    relativePath = path,
+                                                    localContent = localContent,
+                                                    remoteContent = remoteDownload.content,
+                                                    localLastModified = localNode.lastModified,
+                                                    remoteLastModified = remoteDownload.lastModified.takeIf { it > 0L }
+                                                        ?: remoteRes.lastModified,
+                                                    remoteEtag = remoteDownload.etag ?: remoteRes.etag
+                                                )
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -220,7 +270,11 @@ class WebDavSyncEngine(
         )
     }
 
-    suspend fun syncSingleFile(config: WebDavConfig, relativePath: String): Result<SyncConflict?> {
+    suspend fun syncSingleFile(
+        config: WebDavConfig,
+        relativePath: String,
+        preferLocalOnConflict: Boolean = true
+    ): Result<SyncConflict?> {
         if (validateSyncScope(config) != null) {
             return Result.success(null)
         }
@@ -230,25 +284,28 @@ class WebDavSyncEngine(
             val syncIndex = localRepo.readSyncIndex()
             val record = syncIndex.records[relativePath]
 
-            // Check remote file state before overwriting if we had a prior sync
-            val parentDir = relativePath.substringBeforeLast('/', "")
-            val remoteEntry = runCatching {
-                webDavClient.listDirectory(config, parentDir)
-                    .firstOrNull { !it.isDirectory && it.relativePath == relativePath }
-            }.getOrNull()
+            // When not forcing local priority, verify remote wasn't genuinely modified by another device
+            if (!preferLocalOnConflict) {
+                val parentDir = relativePath.substringBeforeLast('/', "")
+                val remoteEntry = runCatching {
+                    webDavClient.listDirectory(config, parentDir)
+                        .firstOrNull { !it.isDirectory && it.relativePath == relativePath }
+                }.getOrNull()
 
-            if (remoteEntry != null && record != null && hasRemoteChanged(remoteEntry, record)) {
-                val remoteDownload = webDavClient.downloadFile(config, relativePath)
-                if (LocalNovelRepository.sha256(remoteDownload.content) != localSha) {
-                    return@runCatching SyncConflict(
-                        relativePath = relativePath,
-                        localContent = localContent,
-                        remoteContent = remoteDownload.content,
-                        localLastModified = localRepo.resolveSafeFile(relativePath).lastModified(),
-                        remoteLastModified = remoteDownload.lastModified.takeIf { it > 0L }
-                            ?: remoteEntry.lastModified,
-                        remoteEtag = remoteDownload.etag ?: remoteEntry.etag
-                    )
+                if (remoteEntry != null && record != null && hasRemoteChanged(remoteEntry, record)) {
+                    val remoteDownload = webDavClient.downloadFile(config, relativePath)
+                    val remoteSha = LocalNovelRepository.sha256(remoteDownload.content)
+                    if (remoteSha != localSha && remoteSha != record.lastSyncedSha256) {
+                        return@runCatching SyncConflict(
+                            relativePath = relativePath,
+                            localContent = localContent,
+                            remoteContent = remoteDownload.content,
+                            localLastModified = localRepo.resolveSafeFile(relativePath).lastModified(),
+                            remoteLastModified = remoteDownload.lastModified.takeIf { it > 0L }
+                                ?: remoteEntry.lastModified,
+                            remoteEtag = remoteDownload.etag ?: remoteEntry.etag
+                        )
+                    }
                 }
             }
 
@@ -264,6 +321,78 @@ class WebDavSyncEngine(
             )
             localRepo.writeSyncIndex(syncIndex.copy(records = updatedRecords))
             null
+        }
+    }
+
+    /**
+     * Lightweight check intended ONLY for app launch or foreground resume.
+     * Inspects the currently active chapter against WebDAV and returns a [SyncConflict]
+     * only when the cloud copy genuinely differs from BOTH local text and our last synced baseline
+     * (never triggering false conflicts from ETag/timestamp quirks or local-only edits).
+     */
+    suspend fun checkActiveFileCloudDiff(
+        config: WebDavConfig,
+        relativePath: String
+    ): Result<SyncConflict?> {
+        if (validateSyncScope(config) != null) {
+            return Result.success(null)
+        }
+        return runCatching {
+            if (!localRepo.fileExists(relativePath)) return@runCatching null
+            val localContent = localRepo.readFile(relativePath)
+            val localSha = LocalNovelRepository.sha256(localContent)
+            val syncIndex = localRepo.readSyncIndex()
+            val record = syncIndex.records[relativePath]
+
+            val parentDir = relativePath.substringBeforeLast('/', "")
+            val remoteEntry = webDavClient.listDirectory(config, parentDir)
+                .firstOrNull { !it.isDirectory && it.relativePath == relativePath }
+                ?: return@runCatching null
+
+            val maybeRemoteChanged = record == null || hasRemoteChanged(remoteEntry, record)
+            if (!maybeRemoteChanged) return@runCatching null
+
+            val remoteDownload = webDavClient.downloadFile(config, relativePath)
+            val remoteSha = LocalNovelRepository.sha256(remoteDownload.content)
+            val effectiveEtag = remoteDownload.etag ?: remoteEntry.etag
+            val effectiveLastMod = remoteDownload.lastModified.takeIf { it > 0L } ?: remoteEntry.lastModified
+
+            // Case A: Content is already identical -> refresh metadata silently
+            if (remoteSha == localSha) {
+                val updatedRecords = syncIndex.records.toMutableMap()
+                updatedRecords[relativePath] = SyncRecord(
+                    relativePath = relativePath,
+                    lastSyncedSha256 = localSha,
+                    remoteEtag = effectiveEtag,
+                    remoteLastModified = effectiveLastMod,
+                    localLastModified = localRepo.resolveSafeFile(relativePath).lastModified(),
+                    syncedAt = System.currentTimeMillis()
+                )
+                localRepo.writeSyncIndex(syncIndex.copy(records = updatedRecords))
+                return@runCatching null
+            }
+
+            // Case B: Remote still matches our exact last synced baseline (only local has newer edits)
+            // -> NOT a remote change; silently refresh metadata and do not interrupt user
+            if (record != null && remoteSha == record.lastSyncedSha256) {
+                val updatedRecords = syncIndex.records.toMutableMap()
+                updatedRecords[relativePath] = record.copy(
+                    remoteEtag = effectiveEtag,
+                    remoteLastModified = effectiveLastMod
+                )
+                localRepo.writeSyncIndex(syncIndex.copy(records = updatedRecords))
+                return@runCatching null
+            }
+
+            // Case C: Genuine cloud difference (modified on another device or never synced before)
+            SyncConflict(
+                relativePath = relativePath,
+                localContent = localContent,
+                remoteContent = remoteDownload.content,
+                localLastModified = localRepo.resolveSafeFile(relativePath).lastModified(),
+                remoteLastModified = effectiveLastMod,
+                remoteEtag = effectiveEtag
+            )
         }
     }
 
