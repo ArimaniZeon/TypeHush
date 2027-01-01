@@ -3,19 +3,31 @@ package com.typehush.writer.data.model
 import kotlinx.serialization.Serializable
 
 @Serializable
+enum class AppLanguage(val nativeLabel: String) {
+    SYSTEM("System / Follow Device"),
+    ENGLISH("English"),
+    TRADITIONAL_CHINESE("繁體中文"),
+    JAPANESE("日本語"),
+    KOREAN("한국어")
+}
+
+@Serializable
 enum class ReaderTheme(val displayName: String) {
     WARM_PAPER("護眼米紙"),
     EINK_LIGHT("墨水屏淺色"),
     SAGE_EYE_CARE("護眼豆沙綠"),
     OLED_DARK("深夜純黑"),
-    POMERA_DARK("Pomera 墨黑")
+    POMERA_DARK("墨黑專用")
 }
 
 @Serializable
 enum class EditorFontFamily(val displayName: String) {
     SERIF("宋體 / 襯線"),
     SANS_SERIF("黑體 / 無襯線"),
-    MONOSPACE("等寬字體")
+    MONOSPACE("等寬字體"),
+    TYPEWRITER("仿打字機"),
+    GOOGLE_OPEN("Google 開放字型"),
+    MACOS_SYSTEM("macOS 預設風格")
 }
 
 @Serializable
@@ -51,7 +63,7 @@ data class EditorSettings(
     val fontSizeSp: Float = 18f,
     val lineHeightMultiplier: Float = 1.75f,
     val horizontalPaddingDp: Float = 20f,
-    val autoIndentOnNewLine: Boolean = true,
+    val autoIndentOnNewLine: Boolean = false,
     val typewriterMode: Boolean = true,
     val showWordCountInFullscreen: Boolean = true,
     val focusModeEnabled: Boolean = false,
@@ -62,6 +74,15 @@ data class EditorSettings(
     val hardwareKeyboardCjkCandidateNav: Boolean = true,
     val forceHardwareKeyboardMode: Boolean = false
 )
+
+@Serializable
+enum class CloudSyncProviderType(val displayName: String) {
+    WEBDAV("WebDAV"),
+    GOOGLE_DRIVE("Google Drive"),
+    ONEDRIVE("OneDrive"),
+    DROPBOX("Dropbox"),
+    GITHUB("GitHub")
+}
 
 @Serializable
 enum class WebDavSyncMode(
@@ -144,6 +165,60 @@ data class WebDavConfig(
     }
 }
 
+/**
+ * Unified multi-cloud synchronization configuration supporting WebDAV, Google Drive,
+ * OneDrive, Dropbox, and GitHub repositories with specific-folder sync scope.
+ */
+@Serializable
+data class CloudSyncConfig(
+    val provider: CloudSyncProviderType = CloudSyncProviderType.WEBDAV,
+    val enabled: Boolean = false,
+    val remoteRootPath: String = "",
+    val syncSpecificFolderOnly: Boolean = true,
+    val syncMode: WebDavSyncMode = WebDavSyncMode.INTERVAL,
+    val syncIntervalMinutes: Int = WebDavConfig.DEFAULT_SYNC_INTERVAL_MINUTES,
+    // Google Drive OAuth2 Bearer Token
+    val googleDriveAccessToken: String = "",
+    // Microsoft OneDrive Graph Bearer Token
+    val oneDriveAccessToken: String = "",
+    // Dropbox API v2 OAuth2 Access Token
+    val dropboxAccessToken: String = "",
+    // GitHub Repository Contents API (owner/repo + branch + Personal Access Token)
+    val githubRepository: String = "",
+    val githubBranch: String = "main",
+    val githubToken: String = ""
+) {
+    val trimmedRemoteFolder: String
+        get() = remoteRootPath.trim().trim('/')
+
+    val hasSpecificRemoteFolder: Boolean
+        get() = trimmedRemoteFolder.isNotEmpty()
+
+    val displayRemoteFolderPath: String
+        get() = if (trimmedRemoteFolder.isEmpty()) "/" else "/$trimmedRemoteFolder"
+
+    val safeSyncIntervalMinutes: Int
+        get() = syncIntervalMinutes.coerceIn(
+            WebDavConfig.MIN_SYNC_INTERVAL_MINUTES,
+            WebDavConfig.MAX_SYNC_INTERVAL_MINUTES
+        )
+
+    val syncIntervalMillis: Long
+        get() = safeSyncIntervalMinutes * 60_000L
+
+    val allowsAutomaticStartupSync: Boolean
+        get() = syncMode == WebDavSyncMode.REALTIME
+
+    val allowsRealtimeAutoSync: Boolean
+        get() = syncMode == WebDavSyncMode.REALTIME
+
+    val allowsIntervalAutoSync: Boolean
+        get() = syncMode == WebDavSyncMode.INTERVAL
+
+    val isManualSyncOnly: Boolean
+        get() = syncMode == WebDavSyncMode.MANUAL_ONLY
+}
+
 @Serializable
 enum class AiProviderType(val displayName: String) {
     GEMINI("Google Gemini 原生"),
@@ -163,7 +238,7 @@ data class AiProfile(
 ) {
     companion object {
         const val DEFAULT_NOVEL_SYSTEM_PROMPT =
-            "你是一位資深中文小說創作顧問與共同作者。請使用流暢、具畫面感與情感張力的繁體中文協助作者進行續寫、潤色、人物塑造、劇情推演與邏輯檢查。若作者要求續寫或改寫，請直接輸出正文並保持原文語氣與風格一致。"
+            "You are a seasoned fiction editor and co-writer. Help the author with continuation, polishing, character development, plot brainstorming, and continuity checks in the same language and tone as the manuscript."
 
         fun defaultProfiles(): List<AiProfile> = listOf(
             AiProfile(
@@ -186,7 +261,7 @@ data class AiProfile(
             ),
             AiProfile(
                 id = "openai-compatible",
-                name = "DeepSeek / OpenAI 兼容",
+                name = "DeepSeek / OpenAI Compatible",
                 providerType = AiProviderType.OPENAI_COMPATIBLE,
                 baseUrl = "https://api.deepseek.com/v1",
                 apiKey = "",
@@ -206,16 +281,29 @@ data class UpdateConfig(
 
 @Serializable
 data class AppSettings(
+    val language: AppLanguage = AppLanguage.SYSTEM,
     val editor: EditorSettings = EditorSettings(),
     val webDav: WebDavConfig = WebDavConfig(),
+    val cloudSync: CloudSyncConfig? = null,
     val aiProfiles: List<AiProfile> = AiProfile.defaultProfiles(),
     val activeAiProfileId: String = "gemini-2.5-flash",
     val lastOpenedFilePath: String? = null,
     val lastSplitPaneFilePath: String? = null,
+    val fileCursorPositions: Map<String, Int> = emptyMap(),
     val collapsedFolderPaths: Set<String> = emptySet(),
     val dailyWritingHistory: Map<String, DailyWritingRecord> = emptyMap(),
     val update: UpdateConfig = UpdateConfig()
 ) {
+    val effectiveCloudSync: CloudSyncConfig
+        get() = cloudSync ?: CloudSyncConfig(
+            provider = CloudSyncProviderType.WEBDAV,
+            enabled = webDav.enabled,
+            remoteRootPath = webDav.remoteRootPath,
+            syncSpecificFolderOnly = webDav.syncSpecificFolderOnly,
+            syncMode = webDav.effectiveSyncMode,
+            syncIntervalMinutes = webDav.safeSyncIntervalMinutes
+        )
+
     val activeAiProfile: AiProfile
         get() = aiProfiles.firstOrNull { it.id == activeAiProfileId }
             ?: aiProfiles.firstOrNull()

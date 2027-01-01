@@ -7,6 +7,28 @@
 
 ---
 
+## [v0.12.0] - 2027-01-01
+
+### 新增功能與全面體驗升級
+- **自動記憶前次編輯文件與游標位置（Cursor Memory）**：
+  - 於 [`AppSettings.fileCursorPositions`](app/src/main/java/com/typehush/writer/data/model/AppSettings.kt) 與 [`MainViewModel`](app/src/main/java/com/typehush/writer/ui/MainViewModel.kt) 自動記錄每份文件的最後游標位置（最多保留 200 份文件，切頁、停筆與退背景即時寫入），重新開啟 App 或切換章節時自動還原至前次編輯處並平滑捲動定位，不再總是跳至文末。
+- **整合極簡專用機介面至一般模式（去品牌化並純粹化專注模式）**：
+  - 移除「Pomera」品牌字樣，將極簡頂欄與單行等寬底部狀態列（章節名、總字數、今日進度、`L:C` 行列、勿擾標記、時鐘、電量與快捷按鈕）直接整合進一般寫作模式，開啟即享純粹無雜訊介面；點擊「專注模式」後則純粹聚焦頁面中央行段並啟用外圍光學高斯模糊（[`EditorScreen.kt`](app/src/main/java/com/typehush/writer/ui/editor/EditorScreen.kt)、[`PomeraOverlays.kt`](app/src/main/java/com/typehush/writer/ui/editor/PomeraOverlays.kt)）。
+- **新增 3 款內建開源字體與 30sp 大字體支援**：
+  - 內建 **仿打字機（Courier Prime）**、**Google 開放字型（Roboto Slab）** 與 **macOS 預設風格（Inter）** 實體字型檔（`app/src/main/res/font/`），原生編輯器（[`NativeNovelEditText.kt`](app/src/main/java/com/typehush/writer/ui/editor/NativeNovelEditText.kt)）與預覽皆即時套用。
+  - 字體大小調整上限自 26sp 提升至 **30sp**（`14sp–30sp`）。
+- **移除強制中文段首縮排**：
+  - 預設關閉換行段首縮排（`autoIndentOnNewLine = false`），移除換行與新建章節（[`LocalNovelRepository.createChapter`](app/src/main/java/com/typehush/writer/data/storage/LocalNovelRepository.kt)）時強制插入兩個中文全形空格的行為，完整相容中、英、日、韓等各語系寫作習慣。
+- **通用 Markdown 快捷列 & 移除中文全形標點列**：
+  - 去品牌化移除「電電MD」與「標點」分頁，於 [`QuickWritingToolbar`](app/src/main/java/com/typehush/writer/ui/editor/QuickWritingToolbar.kt) 及外接鍵盤 `Ctrl+/` 選單（[`CandidatePaginationState.MARKDOWN_FORMAT_ITEMS`](app/src/main/java/com/typehush/writer/domain/HardwareKeyboardInputController.kt)）直接呈現通用一鍵 Markdown 格式選項（`H1–H3`、粗體、斜體、刪除線、行內程式、引用、清單、待辦、連結、圖片、分隔線、表格、注腳、Ruby 注音、分頁符），同時移除中文全形標點輸入列以符合多語系寫作需求。
+- **四語系多語言介面（i18n）**：
+  - 新增 [`AppStrings.kt`](app/src/main/java/com/typehush/writer/ui/i18n/AppStrings.kt)，支援 **English（預設回退語系）**、**繁體中文**、**日本語**、**한국어**；預設跟隨裝置系統語言自動切換，亦可於「設定 → 外觀」隨時手動變更並即時生效。
+- **多雲端雙向同步（WebDAV / Google Drive / OneDrive / Dropbox / GitHub）**：
+  - 新增統一多雲端同步架構（[`CloudStorageBackend.kt`](app/src/main/java/com/typehush/writer/data/cloud/CloudStorageBackend.kt)、[`CloudProviderBackends.kt`](app/src/main/java/com/typehush/writer/data/cloud/CloudProviderBackends.kt)、[`UnifiedCloudSyncEngine.kt`](app/src/main/java/com/typehush/writer/data/cloud/UnifiedCloudSyncEngine.kt)）與 [`CloudSyncSettingsTab`](app/src/main/java/com/typehush/writer/ui/settings/SettingsScreen.kt)。
+  - 除既有的 WebDAV 外，全面支援 **Google Drive（API v3）**、**OneDrive（Microsoft Graph v1.0）**、**Dropbox（API v2）** 與 **GitHub 倉庫（Contents API v3）**，所有服務皆支援憑證 AES-256-GCM 加密儲存、連線測試、視覺化瀏覽／新建雲端資料夾，以及 **「僅同步指定資料夾」** 安全隔離保護。
+
+---
+
 ## [v0.11.0] - 2027-01-01
 
 ### 新增功能（Pomera DM250 沉浸式專用機體驗）

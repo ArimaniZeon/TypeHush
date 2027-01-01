@@ -56,11 +56,6 @@ sealed interface QuickToolbarAction {
     data object HideKeyboard : QuickToolbarAction
 }
 
-private enum class QuickToolbarTab(val label: String) {
-    DENSHO_MD("電電MD"),
-    PUNCTUATION("標點")
-}
-
 @Composable
 fun QuickWritingToolbar(
     canUndo: Boolean,
@@ -70,7 +65,6 @@ fun QuickWritingToolbar(
 ) {
     val palette = LocalTypeHushPalette.current
     val scrollState = rememberScrollState()
-    var activeTab by remember { mutableStateOf(QuickToolbarTab.DENSHO_MD) }
 
     Box(
         modifier = modifier
@@ -93,165 +87,73 @@ fun QuickWritingToolbar(
         ) {
             ToolbarIconChip(
                 icon = Icons.AutoMirrored.Rounded.Undo,
-                contentDescription = "撤銷",
+                contentDescription = "Undo",
                 enabled = canUndo,
                 onClick = { onAction(QuickToolbarAction.Undo) }
             )
             ToolbarIconChip(
                 icon = Icons.AutoMirrored.Rounded.Redo,
-                contentDescription = "重做",
+                contentDescription = "Redo",
                 enabled = canRedo,
                 onClick = { onAction(QuickToolbarAction.Redo) }
             )
 
             ToolbarDivider()
 
-            // Quick switch between Denshochan Markdown (電電MD) and Chinese novel punctuation (標點)
-            QuickToolbarTab.entries.forEach { tab ->
-                val selected = activeTab == tab
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) palette.accentSoft else palette.surfaceElevated)
-                        .border(
-                            width = if (selected) 1.dp else 0.5.dp,
-                            color = if (selected) palette.accent else palette.divider,
-                            shape = RoundedCornerShape(8.dp)
-                        )
-                        .clickable { activeTab = tab }
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = tab.label,
-                        color = if (selected) palette.accent else palette.inkSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                    )
-                }
+            // Direct one-tap universal Markdown formatting options (language-agnostic)
+            ToolbarTextChip(label = "H1") {
+                onAction(QuickToolbarAction.ToggleLinePrefix("# "))
             }
-
-            ToolbarDivider()
-
-            when (activeTab) {
-                QuickToolbarTab.DENSHO_MD -> {
-                    // Denshochan Converter Markdown (DDmd) quick input palette
-                    ToolbarTextChip(label = "Ruby{}", highlight = true) {
-                        onAction(QuickToolbarAction.InsertDenshoRuby)
-                    }
-                    ToolbarTextChip(label = "^縱中橫^") {
-                        onAction(QuickToolbarAction.InsertPair("^", "^"))
-                    }
-                    ToolbarTextChip(label = "縮排") {
-                        onAction(QuickToolbarAction.InsertIndentedParagraph)
-                    }
-                    ToolbarTextChip(label = "「」") {
-                        onAction(QuickToolbarAction.InsertPair("「", "」"))
-                    }
-                    ToolbarTextChip(label = "H1") {
-                        onAction(QuickToolbarAction.ToggleLinePrefix("# "))
-                    }
-                    ToolbarTextChip(label = "H2") {
-                        onAction(QuickToolbarAction.ToggleLinePrefix("## "))
-                    }
-                    ToolbarTextChip(label = "H3") {
-                        onAction(QuickToolbarAction.ToggleLinePrefix("### "))
-                    }
-                    ToolbarTextChip(label = "粗體**") {
-                        onAction(QuickToolbarAction.InsertPair("**", "**"))
-                    }
-                    ToolbarTextChip(label = "斜體*") {
-                        onAction(QuickToolbarAction.InsertPair("*", "*"))
-                    }
-                    ToolbarTextChip(label = "換頁===", highlight = true) {
-                        onAction(QuickToolbarAction.InsertDenshoPageBreak)
-                    }
-                    ToolbarTextChip(label = "注釋[^]") {
-                        onAction(QuickToolbarAction.InsertDenshoFootnote)
-                    }
-                    ToolbarTextChip(label = "引用>") {
-                        onAction(QuickToolbarAction.ToggleLinePrefix("> "))
-                    }
-                    ToolbarTextChip(label = "列表-") {
-                        onAction(QuickToolbarAction.ToggleLinePrefix("- "))
-                    }
-                    ToolbarTextChip(label = "編號1.") {
-                        onAction(QuickToolbarAction.ToggleLinePrefix("1. "))
-                    }
-                    ToolbarTextChip(label = "圖片") {
-                        onAction(QuickToolbarAction.InsertDenshoImage)
-                    }
-                    ToolbarTextChip(label = "連結") {
-                        onAction(QuickToolbarAction.InsertDenshoLink)
-                    }
-                    ToolbarTextChip(label = "[%頁碼]") {
-                        onAction(QuickToolbarAction.InsertDenshoPageNumber(visible = false))
-                    }
-                    ToolbarTextChip(label = "[%%顯頁]") {
-                        onAction(QuickToolbarAction.InsertDenshoPageNumber(visible = true))
-                    }
-                    ToolbarTextChip(label = "定義:") {
-                        onAction(QuickToolbarAction.ToggleLinePrefix(": "))
-                    }
-                    ToolbarTextChip(label = "`程式`") {
-                        onAction(QuickToolbarAction.InsertPair("`", "`"))
-                    }
-                    ToolbarTextChip(label = "表格") {
-                        onAction(QuickToolbarAction.InsertDenshoTable)
-                    }
-                    ToolbarTextChip(label = "水平線") {
-                        onAction(QuickToolbarAction.InsertText("\n\n---\n\n"))
-                    }
-                }
-
-                QuickToolbarTab.PUNCTUATION -> {
-                    // Classic CJK novel punctuation & indentation
-                    ToolbarTextChip(label = "縮排", highlight = true) {
-                        onAction(QuickToolbarAction.InsertIndentedParagraph)
-                    }
-                    ToolbarTextChip(label = "「」") {
-                        onAction(QuickToolbarAction.InsertPair("「", "」"))
-                    }
-                    ToolbarTextChip(label = "『』") {
-                        onAction(QuickToolbarAction.InsertPair("『", "』"))
-                    }
-                    ToolbarTextChip(label = "《》") {
-                        onAction(QuickToolbarAction.InsertPair("《", "》"))
-                    }
-                    ToolbarTextChip(label = "……") {
-                        onAction(QuickToolbarAction.InsertText("……"))
-                    }
-                    ToolbarTextChip(label = "——") {
-                        onAction(QuickToolbarAction.InsertText("——"))
-                    }
-                    ToolbarTextChip(label = "，") {
-                        onAction(QuickToolbarAction.InsertText("，"))
-                    }
-                    ToolbarTextChip(label = "。") {
-                        onAction(QuickToolbarAction.InsertText("。"))
-                    }
-                    ToolbarTextChip(label = "！") {
-                        onAction(QuickToolbarAction.InsertText("！"))
-                    }
-                    ToolbarTextChip(label = "？") {
-                        onAction(QuickToolbarAction.InsertText("？"))
-                    }
-                    ToolbarTextChip(label = "、") {
-                        onAction(QuickToolbarAction.InsertText("、"))
-                    }
-                    ToolbarTextChip(label = "：") {
-                        onAction(QuickToolbarAction.InsertText("："))
-                    }
-                    ToolbarTextChip(label = "；") {
-                        onAction(QuickToolbarAction.InsertText("；"))
-                    }
-                    ToolbarTextChip(label = "（）") {
-                        onAction(QuickToolbarAction.InsertPair("（", "）"))
-                    }
-                    ToolbarTextChip(label = "【】") {
-                        onAction(QuickToolbarAction.InsertPair("【", "】"))
-                    }
-                }
+            ToolbarTextChip(label = "H2") {
+                onAction(QuickToolbarAction.ToggleLinePrefix("## "))
+            }
+            ToolbarTextChip(label = "H3") {
+                onAction(QuickToolbarAction.ToggleLinePrefix("### "))
+            }
+            ToolbarTextChip(label = "B", highlight = true) {
+                onAction(QuickToolbarAction.InsertPair("**", "**"))
+            }
+            ToolbarTextChip(label = "I", highlight = true) {
+                onAction(QuickToolbarAction.InsertPair("*", "*"))
+            }
+            ToolbarTextChip(label = "~~S~~") {
+                onAction(QuickToolbarAction.InsertPair("~~", "~~"))
+            }
+            ToolbarTextChip(label = "`Code`") {
+                onAction(QuickToolbarAction.InsertPair("`", "`"))
+            }
+            ToolbarTextChip(label = "> Quote") {
+                onAction(QuickToolbarAction.ToggleLinePrefix("> "))
+            }
+            ToolbarTextChip(label = "- List") {
+                onAction(QuickToolbarAction.ToggleLinePrefix("- "))
+            }
+            ToolbarTextChip(label = "1. List") {
+                onAction(QuickToolbarAction.ToggleLinePrefix("1. "))
+            }
+            ToolbarTextChip(label = "[ ]") {
+                onAction(QuickToolbarAction.ToggleLinePrefix("- [ ] "))
+            }
+            ToolbarTextChip(label = "[Link]") {
+                onAction(QuickToolbarAction.InsertDenshoLink)
+            }
+            ToolbarTextChip(label = "![Img]") {
+                onAction(QuickToolbarAction.InsertDenshoImage)
+            }
+            ToolbarTextChip(label = "---") {
+                onAction(QuickToolbarAction.InsertText("\n\n---\n\n"))
+            }
+            ToolbarTextChip(label = "Table") {
+                onAction(QuickToolbarAction.InsertDenshoTable)
+            }
+            ToolbarTextChip(label = "[^n]") {
+                onAction(QuickToolbarAction.InsertDenshoFootnote)
+            }
+            ToolbarTextChip(label = "{Ruby|}") {
+                onAction(QuickToolbarAction.InsertDenshoRuby)
+            }
+            ToolbarTextChip(label = "===") {
+                onAction(QuickToolbarAction.InsertDenshoPageBreak)
             }
 
             ToolbarDivider()
@@ -259,23 +161,23 @@ fun QuickWritingToolbar(
             // Cursor nudge & AI / keyboard controls
             ToolbarIconChip(
                 icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                contentDescription = "游標左移",
+                contentDescription = "Cursor Left",
                 onClick = { onAction(QuickToolbarAction.MoveCursor(-1)) }
             )
             ToolbarIconChip(
                 icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = "游標右移",
+                contentDescription = "Cursor Right",
                 onClick = { onAction(QuickToolbarAction.MoveCursor(1)) }
             )
             ToolbarIconChip(
                 icon = Icons.Rounded.AutoAwesome,
-                contentDescription = "AI 寫作助手",
+                contentDescription = "AI Assistant",
                 tintAccent = true,
                 onClick = { onAction(QuickToolbarAction.OpenAi) }
             )
             ToolbarIconChip(
                 icon = Icons.Rounded.KeyboardHide,
-                contentDescription = "收起鍵盤",
+                contentDescription = "Hide Keyboard",
                 onClick = { onAction(QuickToolbarAction.HideKeyboard) }
             )
         }

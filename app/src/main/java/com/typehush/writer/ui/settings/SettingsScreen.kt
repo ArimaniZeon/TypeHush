@@ -70,8 +70,11 @@ import com.typehush.writer.data.input.HardwareKeyboardStatus
 import com.typehush.writer.data.input.SystemImeStatus
 import com.typehush.writer.data.model.AiProfile
 import com.typehush.writer.data.model.AiProviderType
+import com.typehush.writer.data.model.AppLanguage
 import com.typehush.writer.data.model.AppSettings
 import com.typehush.writer.data.model.AppUpdateInfo
+import com.typehush.writer.data.model.CloudSyncConfig
+import com.typehush.writer.data.model.CloudSyncProviderType
 import com.typehush.writer.data.model.DoNotDisturbMode
 import com.typehush.writer.data.model.EditorFontFamily
 import com.typehush.writer.data.model.EditorSettings
@@ -81,6 +84,7 @@ import com.typehush.writer.data.model.UpdateConfig
 import com.typehush.writer.data.model.WebDavConfig
 import com.typehush.writer.data.model.WebDavSyncMode
 import com.typehush.writer.ui.components.formatFileSize
+import com.typehush.writer.ui.i18n.LocalAppStrings
 import com.typehush.writer.ui.theme.LocalTypeHushPalette
 import com.typehush.writer.ui.theme.toPalette
 import java.text.SimpleDateFormat
@@ -103,13 +107,14 @@ fun SettingsScreen(
     aiTestResult: String?,
     otaUpdateState: OtaUpdateState,
     onBack: () -> Unit,
+    onUpdateLanguage: (AppLanguage) -> Unit = {},
     onUpdateEditor: (EditorSettings) -> Unit,
     onOpenSystemImePicker: () -> Unit = {},
     onOpenPhysicalKeyboardSettings: () -> Unit = {},
     onOpenDndPolicySettings: () -> Unit = {},
-    onUpdateWebDav: (WebDavConfig) -> Unit,
-    onTestWebDav: (WebDavConfig) -> Unit,
-    onBrowseWebDavFolders: (WebDavConfig) -> Unit,
+    onUpdateCloudSync: (CloudSyncConfig, WebDavConfig) -> Unit,
+    onTestCloudSync: (CloudSyncConfig, WebDavConfig) -> Unit,
+    onBrowseCloudFolders: (CloudSyncConfig, WebDavConfig) -> Unit,
     onSyncNow: () -> Unit,
     onSelectAiProfile: (String) -> Unit,
     onSaveAiProfile: (AiProfile) -> Unit,
@@ -124,6 +129,7 @@ fun SettingsScreen(
     onClearIgnoredVersion: () -> Unit
 ) {
     val palette = LocalTypeHushPalette.current
+    val strings = LocalAppStrings.current
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
 
     Column(
@@ -133,7 +139,6 @@ fun SettingsScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -144,12 +149,12 @@ fun SettingsScreen(
             IconButton(onClick = onBack) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "返回",
+                    contentDescription = strings.back,
                     tint = palette.inkPrimary
                 )
             }
             Text(
-                text = "設定",
+                text = strings.settings,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = palette.inkPrimary,
@@ -171,34 +176,37 @@ fun SettingsScreen(
             containerColor = palette.canvasBackground,
             contentColor = palette.accent
         ) {
-            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("外觀", fontSize = 13.sp, maxLines = 1) })
-            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("WebDAV", fontSize = 13.sp, maxLines = 1) })
-            Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("AI 模型", fontSize = 13.sp, maxLines = 1) })
-            Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("軟體更新", fontSize = 13.sp, maxLines = 1) })
+            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text(strings.tabAppearance, fontSize = 13.sp, maxLines = 1) })
+            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text(strings.tabCloudSync, fontSize = 13.sp, maxLines = 1) })
+            Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text(strings.tabAiModels, fontSize = 13.sp, maxLines = 1) })
+            Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text(strings.tabUpdates, fontSize = 13.sp, maxLines = 1) })
         }
 
         HorizontalDivider(color = palette.divider)
 
         when (selectedTab) {
             0 -> AppearanceSettingsTab(
+                language = settings.language,
                 editor = settings.editor,
                 hardwareKeyboardStatus = hardwareKeyboardStatus,
                 systemImeStatus = systemImeStatus,
                 hasDndPolicyAccess = hasDndPolicyAccess,
+                onUpdateLanguage = onUpdateLanguage,
                 onUpdate = onUpdateEditor,
                 onOpenSystemImePicker = onOpenSystemImePicker,
                 onOpenPhysicalKeyboardSettings = onOpenPhysicalKeyboardSettings,
                 onOpenDndPolicySettings = onOpenDndPolicySettings
             )
 
-            1 -> WebDavSettingsTab(
-                config = settings.webDav,
+            1 -> CloudSyncSettingsTab(
+                cloudConfig = settings.effectiveCloudSync,
+                webDavConfig = settings.webDav,
                 pendingCloudUploadCount = pendingCloudUploadCount,
                 isTesting = isTestingWebDav,
                 testResult = webDavTestResult,
-                onSave = onUpdateWebDav,
-                onTest = onTestWebDav,
-                onBrowseFolders = onBrowseWebDavFolders,
+                onSave = onUpdateCloudSync,
+                onTest = onTestCloudSync,
+                onBrowseFolders = onBrowseCloudFolders,
                 onSyncNow = onSyncNow
             )
 
@@ -230,16 +238,19 @@ fun SettingsScreen(
 
 @Composable
 private fun AppearanceSettingsTab(
+    language: AppLanguage,
     editor: EditorSettings,
     hardwareKeyboardStatus: HardwareKeyboardStatus,
     systemImeStatus: SystemImeStatus,
     hasDndPolicyAccess: Boolean,
+    onUpdateLanguage: (AppLanguage) -> Unit,
     onUpdate: (EditorSettings) -> Unit,
     onOpenSystemImePicker: () -> Unit,
     onOpenPhysicalKeyboardSettings: () -> Unit,
     onOpenDndPolicySettings: () -> Unit
 ) {
     val palette = LocalTypeHushPalette.current
+    val strings = LocalAppStrings.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -247,7 +258,26 @@ private fun AppearanceSettingsTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        SectionLabel("護眼閱讀主題")
+        SectionLabel(strings.sectionLanguage)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AppLanguage.entries.forEach { lang ->
+                val label = if (lang == AppLanguage.SYSTEM) strings.languageSystemOption else lang.nativeLabel
+                FilterChip(
+                    selected = language == lang,
+                    onClick = { onUpdateLanguage(lang) },
+                    label = { Text(label, fontSize = 12.sp) }
+                )
+            }
+        }
+
+        HorizontalDivider(color = palette.divider)
+
+        SectionLabel(strings.sectionTheme)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -259,7 +289,7 @@ private fun AppearanceSettingsTab(
                 val isSelected = editor.theme == theme
                 Column(
                     modifier = Modifier
-                        .width(86.dp)
+                        .width(88.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(themePalette.canvasBackground)
                         .border(
@@ -279,7 +309,7 @@ private fun AppearanceSettingsTab(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = theme.displayName,
+                        text = strings.themeName(theme),
                         color = themePalette.inkPrimary,
                         fontSize = 11.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
@@ -289,32 +319,37 @@ private fun AppearanceSettingsTab(
             }
         }
 
-        SectionLabel("字體風格")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionLabel(strings.sectionFontFamily)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             EditorFontFamily.entries.forEach { family ->
                 FilterChip(
                     selected = editor.fontFamily == family,
                     onClick = { onUpdate(editor.copy(fontFamily = family)) },
-                    label = { Text(family.displayName, fontSize = 13.sp) }
+                    label = { Text(strings.fontName(family), fontSize = 12.sp) }
                 )
             }
         }
 
-        SectionLabel("字體大小：${editor.fontSizeSp.roundToInt()} sp")
+        SectionLabel("${strings.fontSizeLabel}: ${editor.fontSizeSp.roundToInt()} sp")
         Slider(
-            value = editor.fontSizeSp,
-            onValueChange = { onUpdate(editor.copy(fontSizeSp = it)) },
-            valueRange = 14f..26f
+            value = editor.fontSizeSp.coerceIn(14f, 30f),
+            onValueChange = { onUpdate(editor.copy(fontSizeSp = it.coerceIn(14f, 30f))) },
+            valueRange = 14f..30f
         )
 
-        SectionLabel("行距倍數：${String.format("%.2f", editor.lineHeightMultiplier)}x")
+        SectionLabel("${strings.lineHeightLabel}: ${String.format("%.2f", editor.lineHeightMultiplier)}x")
         Slider(
             value = editor.lineHeightMultiplier,
             onValueChange = { onUpdate(editor.copy(lineHeightMultiplier = it)) },
             valueRange = 1.3f..2.2f
         )
 
-        SectionLabel("左右邊距：${editor.horizontalPaddingDp.roundToInt()} dp")
+        SectionLabel("${strings.horizontalPaddingLabel}: ${editor.horizontalPaddingDp.roundToInt()} dp")
         Slider(
             value = editor.horizontalPaddingDp,
             onValueChange = { onUpdate(editor.copy(horizontalPaddingDp = it)) },
@@ -323,25 +358,18 @@ private fun AppearanceSettingsTab(
 
         HorizontalDivider(color = palette.divider)
 
-        SectionLabel("Pomera 專用機與專注體驗")
+        SectionLabel(strings.sectionWritingExperience)
 
         ToggleRow(
-            title = "專注模式（居中行聚焦＋上下模糊）",
-            subtitle = "強制將目前正在輸入的行鎖定在頁面正中央，僅保持當前行與上下各一行清晰可見，其餘文字柔焦模糊",
+            title = strings.focusModeSettingTitle,
+            subtitle = strings.focusModeSettingSubtitle,
             checked = editor.focusModeEnabled,
             onCheckedChange = { onUpdate(editor.copy(focusModeEnabled = it)) }
         )
 
-        ToggleRow(
-            title = "專注模式啟用 Pomera 專用機介面",
-            subtitle = "開啟專注模式時自動隱藏頂欄與系統列、保持螢幕常亮，並於底部顯示 Pomera DM250 風格單行等寬狀態列（章節字數／今日進度／行列／時鐘／電量）",
-            checked = editor.pomeraFocusMachineMode,
-            onCheckedChange = { onUpdate(editor.copy(pomeraFocusMachineMode = it)) }
-        )
-
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "每日寫作目標：${editor.dailyWordGoal} 字",
+                text = "${strings.dailyGoalSettingLabel}: ${editor.dailyWordGoal}",
                 color = palette.inkPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium
@@ -356,36 +384,29 @@ private fun AppearanceSettingsTab(
                     FilterChip(
                         selected = editor.dailyWordGoal == goal,
                         onClick = { onUpdate(editor.copy(dailyWordGoal = goal)) },
-                        label = { Text("${goal}字", fontSize = 12.sp) }
+                        label = { Text("$goal", fontSize = 12.sp) }
                     )
                 }
             }
         }
 
         ToggleRow(
-            title = "換行自動段首縮排（　　）",
-            subtitle = "按下 Enter 換行時自動加入兩個全形中文空格",
-            checked = editor.autoIndentOnNewLine,
-            onCheckedChange = { onUpdate(editor.copy(autoIndentOnNewLine = it)) }
-        )
-
-        ToggleRow(
-            title = "打字機底部留白模式",
-            subtitle = "正文下方保留充裕捲動空間，讓視線常駐螢幕中段",
+            title = strings.typewriterSpaceTitle,
+            subtitle = strings.typewriterSpaceSubtitle,
             checked = editor.typewriterMode,
             onCheckedChange = { onUpdate(editor.copy(typewriterMode = it)) }
         )
 
         ToggleRow(
-            title = "全屏模式顯示精簡字數與今日進度",
-            subtitle = "於右上角半透明浮動膠囊中顯示當前章節字數與今日寫作進度",
+            title = strings.fullscreenWordCountTitle,
+            subtitle = strings.fullscreenWordCountSubtitle,
             checked = editor.showWordCountInFullscreen,
             onCheckedChange = { onUpdate(editor.copy(showWordCountInFullscreen = it)) }
         )
 
         HorizontalDivider(color = palette.divider)
 
-        SectionLabel("免 Android 系統通知打擾（勿擾模式）")
+        SectionLabel(strings.sectionDnd)
 
         DoNotDisturbMode.entries.forEach { dndMode ->
             val isSelected = editor.doNotDisturbMode == dndMode
@@ -418,7 +439,7 @@ private fun AppearanceSettingsTab(
                         if (isSelected) {
                             Icon(
                                 imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = "已選擇",
+                                contentDescription = null,
                                 tint = palette.accent,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -434,14 +455,14 @@ private fun AppearanceSettingsTab(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = dndMode.displayName,
+                            text = strings.dndModeTitle(dndMode),
                             color = palette.inkPrimary,
                             fontSize = 14.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = dndMode.description,
+                            text = strings.dndModeDescription(dndMode),
                             color = palette.inkSecondary,
                             fontSize = 12.sp,
                             lineHeight = 17.sp
@@ -465,13 +486,13 @@ private fun AppearanceSettingsTab(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "⚠ 需要授權系統「勿擾權限」才能自動禁止通知",
+                            text = strings.dndNeedPermissionTitle,
                             color = palette.accent,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "授權後，TypeHush 僅會在您指定的寫作情境下暫時屏蔽系統通知與彈窗（保留鬧鐘），切出 App 時會自動恢復您原本的通知狀態。",
+                            text = strings.dndNeedPermissionBody,
                             color = palette.inkPrimary,
                             fontSize = 12.sp,
                             lineHeight = 18.sp
@@ -480,7 +501,7 @@ private fun AppearanceSettingsTab(
                             onClick = onOpenDndPolicySettings,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("前往系統設定開啟 TypeHush 勿擾權限")
+                            Text(strings.dndOpenPermissionBtn)
                         }
                     }
                 }
@@ -493,7 +514,7 @@ private fun AppearanceSettingsTab(
                         .border(0.8.dp, palette.divider, RoundedCornerShape(10.dp))
                 ) {
                     Text(
-                        text = "✓ 已取得系統勿擾權限（生效時禁止所有通知與彈窗、保留系統鬧鐘，離開 App 自動恢復）",
+                        text = strings.dndGrantedStatus,
                         color = palette.inkPrimary,
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
@@ -505,7 +526,7 @@ private fun AppearanceSettingsTab(
 
         HorizontalDivider(color = palette.divider)
 
-        SectionLabel("藍牙／外接實體鍵盤與 Gboard 支援")
+        SectionLabel(strings.sectionKeyboard)
 
         val diagSuffix = hardwareKeyboardStatus.diagnosticDetail.takeIf { it.isNotBlank() }?.let { " [$it]" }.orEmpty()
         Surface(
@@ -518,17 +539,17 @@ private fun AppearanceSettingsTab(
             Text(
                 text = when {
                     hardwareKeyboardStatus.recognition == HardwareKeyboardRecognition.SYSTEM_STANDARD -> {
-                        val name = hardwareKeyboardStatus.detectedDeviceName?.let { "：$it" }.orEmpty()
-                        "⌨ 已偵測到系統標準實體鍵盤$name（目前輸入法：${systemImeStatus.activeImeLabel}$diagSuffix）\n語言切換與組字選字完整交由 Gboard 原生處理 · 快捷鍵：Ctrl+F 搜尋目前文件 · Ctrl+/ 符號選字 · Ctrl+Shift+F 專注模式 · Ctrl+S 同步"
+                        val name = hardwareKeyboardStatus.detectedDeviceName?.let { ": $it" }.orEmpty()
+                        "⌨ Standard Physical Keyboard$name (IME: ${systemImeStatus.activeImeLabel}$diagSuffix)"
                     }
                     hardwareKeyboardStatus.recognition == HardwareKeyboardRecognition.NON_STANDARD_HID -> {
-                        val name = hardwareKeyboardStatus.detectedDeviceName?.let { "：$it" }.orEmpty()
-                        "⌨ 已偵測到相容模式藍牙鍵盤$name（系統「實體鍵盤」未辨識此裝置$diagSuffix）\nTypeHush 已啟用免閃退相容模式：實體鍵盤輸入與 Ctrl+F／Ctrl+Z／Ctrl+S／Ctrl+/ 快捷鍵皆可正常使用，且不會強行關閉 Gboard 以避免輸入法閃退"
+                        val name = hardwareKeyboardStatus.detectedDeviceName?.let { ": $it" }.orEmpty()
+                        "⌨ Compatible BLE Keyboard$name (IME: ${systemImeStatus.activeImeLabel}$diagSuffix)"
                     }
                     editor.forceHardwareKeyboardMode ->
-                        "⌨ 已手動強制啟用實體鍵盤模式（目前輸入法：${systemImeStatus.activeImeLabel}$diagSuffix；點擊編輯區不主動彈出虛擬鍵盤）"
+                        "⌨ Manual Hardware Keyboard Mode (IME: ${systemImeStatus.activeImeLabel}$diagSuffix)"
                     else ->
-                        "目前未偵測到外接藍牙／實體鍵盤（目前輸入法：${systemImeStatus.activeImeLabel}$diagSuffix）；連接後或按下任意實體鍵將自動啟用"
+                        "IME: ${systemImeStatus.activeImeLabel}$diagSuffix"
                 },
                 color = palette.inkPrimary,
                 fontSize = 12.sp,
@@ -550,22 +571,16 @@ private fun AppearanceSettingsTab(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "⚠ 偵測到系統「實體鍵盤顯示螢幕鍵盤」目前為開啟狀態",
+                        text = "⚠ Android 'Show on-screen keyboard' is enabled",
                         color = palette.accent,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "此 Android 系統開關會強制 Gboard 停留在觸控鍵盤模式，導致連接藍牙鍵盤時仍反覆彈出虛擬鍵盤，且按下數字鍵 1–9 會直接輸入數字而非選字。建議關閉該系統開關，讓 Gboard 進入實體鍵盤模式。",
-                        color = palette.inkPrimary,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp
                     )
                     Button(
                         onClick = onOpenPhysicalKeyboardSettings,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("前往系統實體鍵盤設定關閉螢幕鍵盤")
+                        Text(strings.hideSoftKbdHint)
                     }
                 }
             }
@@ -579,33 +594,33 @@ private fun AppearanceSettingsTab(
                 onClick = onOpenPhysicalKeyboardSettings,
                 modifier = Modifier.weight(1f)
             ) {
-                Text("系統實體鍵盤設定", fontSize = 12.sp, maxLines = 1)
+                Text("Physical Keyboard", fontSize = 12.sp, maxLines = 1)
             }
             OutlinedButton(
                 onClick = onOpenSystemImePicker,
                 modifier = Modifier.weight(1f)
             ) {
-                Text("切換系統輸入法", fontSize = 12.sp, maxLines = 1)
+                Text(strings.imeBtn, fontSize = 12.sp, maxLines = 1)
             }
         }
 
         ToggleRow(
-            title = "外接標準實體鍵盤時自動隱藏虛擬鍵盤",
-            subtitle = "連接系統辨識的標準實體鍵盤（如羅技）時自動隱藏完整虛擬鍵盤並保留 Gboard 浮島；未獲系統辨識的折疊 BLE 鍵盤則自動走免閃退相容模式，絕不打斷 Gboard 選字",
+            title = "Auto-hide soft keyboard with physical keyboard",
+            subtitle = "Automatically hides full virtual keyboard when a standard physical keyboard is connected",
             checked = editor.hideVirtualKeyboardWithHardwareKeyboard,
             onCheckedChange = { onUpdate(editor.copy(hideVirtualKeyboardWithHardwareKeyboard = it)) }
         )
 
         ToggleRow(
-            title = "強制啟用實體鍵盤不彈窗模式（手動覆寫）",
-            subtitle = "若使用未被系統「實體鍵盤」辨識的折疊鍵盤，但希望點擊正文時不主動彈出虛擬鍵盤（且不會強殺正在組字的 Gboard），可手動開啟此項",
+            title = "Force hardware keyboard mode",
+            subtitle = "Manually suppress virtual keyboard popup for non-standard BLE keyboards",
             checked = editor.forceHardwareKeyboardMode,
             onCheckedChange = { onUpdate(editor.copy(forceHardwareKeyboardMode = it)) }
         )
 
         ToggleRow(
-            title = "實體鍵盤符號／選字快捷鍵",
-            subtitle = "符號候選列支援 1–9 選字、空白／右鍵下一頁、左鍵上一頁；Gboard 組字時完整放行 1–9 與方向鍵，平常書寫時左右鍵正常移動光標",
+            title = "Hardware keyboard quick picker (1–9)",
+            subtitle = "Enable 1–9 selection and Space/Arrow paging for Ctrl+/ Markdown picker",
             checked = editor.hardwareKeyboardCjkCandidateNav,
             onCheckedChange = { onUpdate(editor.copy(hardwareKeyboardCjkCandidateNav = it)) }
         )
@@ -622,21 +637,13 @@ private fun AppearanceSettingsTab(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "⌨ Pomera 全鍵盤流快捷鍵一覽",
+                    text = strings.shortcutsCheatSheetTitle,
                     color = palette.accent,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "• Ctrl+K / Alt+M / F1：開啟 Pomera 全鍵盤指令面板（MENU）\n" +
-                        "• Ctrl+P / Alt+O：快速切換章節（Enter 主稿 / Shift+Enter 分割）\n" +
-                        "• Alt+F / Ctrl+Shift+F：專注模式（Pomera 專用機）\n" +
-                        "• Ctrl+\\ / Alt+V：開關雙畫面分割（人物／大綱／世界觀／伏筆）\n" +
-                        "• Alt+W / Ctrl+Shift+\\：切換主稿 ↔ 分割畫面焦點\n" +
-                        "• Ctrl+Shift+E：匯入／匯出設定集與全書 AI 整理包\n" +
-                        "• Ctrl+Shift+W：今日字數統計與目標設定\n" +
-                        "• Ctrl+/：電電轉換器 Markdown 與中文標點 1–9 選字\n" +
-                        "• Ctrl+F 搜尋本文 · Ctrl+B 書庫 · Ctrl+N 新章節 · Ctrl+S 同步 · Ctrl+J AI助手 · Esc 退出專注/全屏",
+                    text = strings.shortcutsCheatSheetBody,
                     color = palette.inkSecondary,
                     fontSize = 11.sp,
                     lineHeight = 17.sp
@@ -647,26 +654,41 @@ private fun AppearanceSettingsTab(
 }
 
 @Composable
-private fun WebDavSettingsTab(
-    config: WebDavConfig,
+private fun CloudSyncSettingsTab(
+    cloudConfig: CloudSyncConfig,
+    webDavConfig: WebDavConfig,
     pendingCloudUploadCount: Int,
     isTesting: Boolean,
     testResult: String?,
-    onSave: (WebDavConfig) -> Unit,
-    onTest: (WebDavConfig) -> Unit,
-    onBrowseFolders: (WebDavConfig) -> Unit,
+    onSave: (CloudSyncConfig, WebDavConfig) -> Unit,
+    onTest: (CloudSyncConfig, WebDavConfig) -> Unit,
+    onBrowseFolders: (CloudSyncConfig, WebDavConfig) -> Unit,
     onSyncNow: () -> Unit
 ) {
     val palette = LocalTypeHushPalette.current
-    var enabled by remember(config) { mutableStateOf(config.enabled) }
-    var serverUrl by remember(config) { mutableStateOf(config.serverUrl) }
-    var username by remember(config) { mutableStateOf(config.username) }
-    var password by remember(config) { mutableStateOf(config.password) }
-    var remoteRoot by remember(config) { mutableStateOf(config.remoteRootPath) }
-    var syncMode by remember(config) { mutableStateOf(config.effectiveSyncMode) }
-    var syncIntervalMinutes by remember(config) { mutableIntStateOf(config.safeSyncIntervalMinutes) }
-    var syncSpecificFolderOnly by remember(config) { mutableStateOf(config.syncSpecificFolderOnly) }
-    var passwordVisible by remember { mutableStateOf(false) }
+    val strings = LocalAppStrings.current
+
+    var provider by remember(cloudConfig) { mutableStateOf(cloudConfig.provider) }
+    var enabled by remember(cloudConfig) { mutableStateOf(cloudConfig.enabled) }
+    var remoteRoot by remember(cloudConfig) { mutableStateOf(cloudConfig.remoteRootPath) }
+    var syncMode by remember(cloudConfig) { mutableStateOf(cloudConfig.syncMode) }
+    var syncIntervalMinutes by remember(cloudConfig) { mutableIntStateOf(cloudConfig.safeSyncIntervalMinutes) }
+    var syncSpecificFolderOnly by remember(cloudConfig) { mutableStateOf(cloudConfig.syncSpecificFolderOnly) }
+
+    // WebDAV credentials
+    var serverUrl by remember(webDavConfig) { mutableStateOf(webDavConfig.serverUrl) }
+    var username by remember(webDavConfig) { mutableStateOf(webDavConfig.username) }
+    var password by remember(webDavConfig) { mutableStateOf(webDavConfig.password) }
+
+    // OAuth / API credentials for Google Drive, OneDrive, Dropbox, GitHub
+    var googleDriveToken by remember(cloudConfig) { mutableStateOf(cloudConfig.googleDriveAccessToken) }
+    var oneDriveToken by remember(cloudConfig) { mutableStateOf(cloudConfig.oneDriveAccessToken) }
+    var dropboxToken by remember(cloudConfig) { mutableStateOf(cloudConfig.dropboxAccessToken) }
+    var githubRepo by remember(cloudConfig) { mutableStateOf(cloudConfig.githubRepository) }
+    var githubBranch by remember(cloudConfig) { mutableStateOf(cloudConfig.githubBranch.ifBlank { "main" }) }
+    var githubToken by remember(cloudConfig) { mutableStateOf(cloudConfig.githubToken) }
+
+    var secretVisible by remember { mutableStateOf(false) }
 
     fun sanitizeInput(raw: String): String =
         raw.trim { it <= ' ' || it == '\u00A0' || it == '\u200B' || it == '\uFEFF' }
@@ -680,23 +702,54 @@ private fun WebDavSettingsTab(
         }
     }
 
-    fun currentDraft() = WebDavConfig(
-        enabled = enabled,
-        serverUrl = sanitizeInput(serverUrl),
-        username = sanitizeInput(username),
-        password = sanitizeInput(password),
-        remoteRootPath = normalizedRemotePath(remoteRoot, syncSpecificFolderOnly),
-        autoSyncEnabled = syncMode != WebDavSyncMode.MANUAL_ONLY,
-        syncSpecificFolderOnly = syncSpecificFolderOnly,
-        syncMode = syncMode,
-        syncIntervalMinutes = syncIntervalMinutes.coerceIn(
+    fun currentDrafts(
+        overrideProvider: CloudSyncProviderType = provider,
+        overrideEnabled: Boolean = enabled,
+        overrideSyncMode: WebDavSyncMode = syncMode,
+        overrideInterval: Int = syncIntervalMinutes
+    ): Pair<CloudSyncConfig, WebDavConfig> {
+        val clampedInterval = overrideInterval.coerceIn(
             WebDavConfig.MIN_SYNC_INTERVAL_MINUTES,
             WebDavConfig.MAX_SYNC_INTERVAL_MINUTES
         )
-    )
+        val normPath = normalizedRemotePath(remoteRoot, syncSpecificFolderOnly)
+        val cloud = CloudSyncConfig(
+            provider = overrideProvider,
+            enabled = overrideEnabled,
+            remoteRootPath = normPath,
+            syncSpecificFolderOnly = syncSpecificFolderOnly,
+            syncMode = overrideSyncMode,
+            syncIntervalMinutes = clampedInterval,
+            googleDriveAccessToken = sanitizeInput(googleDriveToken),
+            oneDriveAccessToken = sanitizeInput(oneDriveToken),
+            dropboxAccessToken = sanitizeInput(dropboxToken),
+            githubRepository = sanitizeInput(githubRepo),
+            githubBranch = sanitizeInput(githubBranch).ifBlank { "main" },
+            githubToken = sanitizeInput(githubToken)
+        )
+        val webDav = WebDavConfig(
+            enabled = overrideEnabled && overrideProvider == CloudSyncProviderType.WEBDAV,
+            serverUrl = sanitizeInput(serverUrl),
+            username = sanitizeInput(username),
+            password = sanitizeInput(password),
+            remoteRootPath = normPath,
+            autoSyncEnabled = overrideSyncMode != WebDavSyncMode.MANUAL_ONLY,
+            syncSpecificFolderOnly = syncSpecificFolderOnly,
+            syncMode = overrideSyncMode,
+            syncIntervalMinutes = clampedInterval
+        )
+        return cloud to webDav
+    }
 
     val cleanedFolder = sanitizeInput(remoteRoot).trim('/')
     val missingRequiredFolder = syncSpecificFolderOnly && cleanedFolder.isEmpty()
+    val hasProviderCredentials = when (provider) {
+        CloudSyncProviderType.WEBDAV -> sanitizeInput(serverUrl).isNotBlank()
+        CloudSyncProviderType.GOOGLE_DRIVE -> sanitizeInput(googleDriveToken).isNotBlank()
+        CloudSyncProviderType.ONEDRIVE -> sanitizeInput(oneDriveToken).isNotBlank()
+        CloudSyncProviderType.DROPBOX -> sanitizeInput(dropboxToken).isNotBlank()
+        CloudSyncProviderType.GITHUB -> sanitizeInput(githubRepo).contains("/") && sanitizeInput(githubToken).isNotBlank()
+    }
 
     Column(
         modifier = Modifier
@@ -706,71 +759,239 @@ private fun WebDavSettingsTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         ToggleRow(
-            title = "啟用 WebDAV 雲端同步",
-            subtitle = "支援堅果雲、Nextcloud、OwnCloud、Alist 及家用 NAS",
+            title = strings.enableCloudSyncTitle,
+            subtitle = strings.enableCloudSyncSubtitle,
             checked = enabled,
-            onCheckedChange = {
-                enabled = it
-                onSave(currentDraft().copy(enabled = it))
+            onCheckedChange = { checked ->
+                enabled = checked
+                val (c, w) = currentDrafts(overrideEnabled = checked)
+                onSave(c, w)
             }
         )
 
-        OutlinedTextField(
-            value = serverUrl,
-            onValueChange = { serverUrl = it },
-            label = { Text("伺服器網址 (Server URL)") },
-            placeholder = { Text("例如 https://dav.jianguoyun.com/dav") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
-                keyboardType = KeyboardType.Uri
-            ),
-            modifier = Modifier.fillMaxWidth()
-        )
+        SectionLabel(strings.cloudProviderSection)
 
-        OutlinedTextField(
-            value = username,
-            onValueChange = { username = it },
-            label = { Text("帳號 (Username)") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
-                keyboardType = KeyboardType.Email
-            ),
-            modifier = Modifier.fillMaxWidth()
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CloudSyncProviderType.entries.forEach { p ->
+                FilterChip(
+                    selected = provider == p,
+                    onClick = {
+                        provider = p
+                        val (c, w) = currentDrafts(overrideProvider = p)
+                        onSave(c, w)
+                    },
+                    label = { Text(p.displayName, fontSize = 12.sp, maxLines = 1) }
+                )
+            }
+        }
 
-        OutlinedTextField(
-            value = password,
-            onValueChange = { password = it },
-            label = { Text("密碼 / 應用專用密碼") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
-                keyboardType = KeyboardType.Password
-            ),
-            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-                IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                    Icon(
-                        imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                        contentDescription = "顯示/隱藏密碼"
-                    )
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
+        // Provider setup hint banner
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = palette.surfaceElevated,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.8.dp, palette.divider, RoundedCornerShape(10.dp))
+        ) {
+            Text(
+                text = strings.cloudProviderSetupHint(provider),
+                color = palette.inkSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(11.dp)
+            )
+        }
+
+        when (provider) {
+            CloudSyncProviderType.WEBDAV -> {
+                OutlinedTextField(
+                    value = serverUrl,
+                    onValueChange = { serverUrl = it },
+                    label = { Text(strings.webDavUrlLabel) },
+                    placeholder = { Text("https://dav.jianguoyun.com/dav") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Uri
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    label = { Text(strings.webDavUserLabel) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Email
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text(strings.webDavPassLabel) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password
+                    ),
+                    visualTransformation = if (secretVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { secretVisible = !secretVisible }) {
+                            Icon(
+                                imageVector = if (secretVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = null
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            CloudSyncProviderType.GOOGLE_DRIVE -> {
+                OutlinedTextField(
+                    value = googleDriveToken,
+                    onValueChange = { googleDriveToken = it },
+                    label = { Text("Google Drive · ${strings.tokenAccessLabel}") },
+                    placeholder = { Text("ya29.a0...") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password
+                    ),
+                    visualTransformation = if (secretVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { secretVisible = !secretVisible }) {
+                            Icon(
+                                imageVector = if (secretVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = null
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            CloudSyncProviderType.ONEDRIVE -> {
+                OutlinedTextField(
+                    value = oneDriveToken,
+                    onValueChange = { oneDriveToken = it },
+                    label = { Text("OneDrive · ${strings.tokenAccessLabel}") },
+                    placeholder = { Text("EwB...") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password
+                    ),
+                    visualTransformation = if (secretVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { secretVisible = !secretVisible }) {
+                            Icon(
+                                imageVector = if (secretVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = null
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            CloudSyncProviderType.DROPBOX -> {
+                OutlinedTextField(
+                    value = dropboxToken,
+                    onValueChange = { dropboxToken = it },
+                    label = { Text("Dropbox · ${strings.tokenAccessLabel}") },
+                    placeholder = { Text("sl.u....") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password
+                    ),
+                    visualTransformation = if (secretVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { secretVisible = !secretVisible }) {
+                            Icon(
+                                imageVector = if (secretVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = null
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            CloudSyncProviderType.GITHUB -> {
+                OutlinedTextField(
+                    value = githubRepo,
+                    onValueChange = { githubRepo = it },
+                    label = { Text(strings.githubRepoLabel) },
+                    placeholder = { Text("username/my-novels") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Uri
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = githubBranch,
+                    onValueChange = { githubBranch = it },
+                    label = { Text(strings.githubBranchLabel) },
+                    placeholder = { Text("main") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = githubToken,
+                    onValueChange = { githubToken = it },
+                    label = { Text(strings.githubPatLabel) },
+                    placeholder = { Text("ghp_... / github_pat_...") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password
+                    ),
+                    visualTransformation = if (secretVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { secretVisible = !secretVisible }) {
+                            Icon(
+                                imageVector = if (secretVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = null
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
 
         HorizontalDivider(color = palette.divider)
 
-        SectionLabel("同步範圍（指定雲端資料夾）")
-
         ToggleRow(
-            title = "僅同步指定雲端資料夾（避免全盤同步）",
-            subtitle = "開啟後僅與下方指定的專屬資料夾雙向同步，不會掃描或同步整個雲端硬碟",
+            title = strings.syncSpecificFolderOnlyTitle,
+            subtitle = strings.syncSpecificFolderOnlySubtitle,
             checked = syncSpecificFolderOnly,
             onCheckedChange = { checked ->
                 syncSpecificFolderOnly = checked
@@ -782,7 +1003,6 @@ private fun WebDavSettingsTab(
             }
         )
 
-        // Scope summary banner
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = if (missingRequiredFolder || (!syncSpecificFolderOnly && cleanedFolder.isEmpty())) {
@@ -796,13 +1016,13 @@ private fun WebDavSettingsTab(
         ) {
             val scopeText = when {
                 syncSpecificFolderOnly && cleanedFolder.isNotEmpty() ->
-                    "✓ 僅同步指定資料夾：/$cleanedFolder（已隔離雲端硬碟其他目錄）"
+                    "✓ ${provider.displayName} · /$cleanedFolder"
                 syncSpecificFolderOnly ->
-                    "⚠ 尚未指定同步資料夾：請點擊下方「瀏覽並選擇雲端資料夾」或手動輸入路徑，指定前不會執行同步"
+                    "⚠ ${strings.remoteFolderLabel} — ${strings.browseCloudFolderBtn}"
                 cleanedFolder.isEmpty() ->
-                    "⚠ 全盤同步模式：將同步伺服器根目錄 / 下所有支援的文字檔"
+                    "⚠ ${provider.displayName} · / (Root)"
                 else ->
-                    "目前同步目錄：/$cleanedFolder"
+                    "${provider.displayName} · /$cleanedFolder"
             }
             Text(
                 text = scopeText,
@@ -816,16 +1036,16 @@ private fun WebDavSettingsTab(
         OutlinedTextField(
             value = remoteRoot,
             onValueChange = { remoteRoot = it },
-            label = {
+            label = { Text(strings.remoteFolderLabel) },
+            placeholder = {
                 Text(
-                    if (syncSpecificFolderOnly) {
-                        "指定雲端同步資料夾路徑（必填）"
-                    } else {
-                        "遠端目錄路徑（留空或 / 連至根目錄）"
+                    when (provider) {
+                        CloudSyncProviderType.GITHUB -> "/novels or /chapters"
+                        CloudSyncProviderType.WEBDAV -> "/TypeHush or /Novels"
+                        else -> "/TypeHush"
                     }
                 )
             },
-            placeholder = { Text("例如 /我的坚果云/TypeHush 或 /Novels") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.None,
@@ -836,11 +1056,11 @@ private fun WebDavSettingsTab(
         )
 
         OutlinedButton(
-            enabled = serverUrl.isNotBlank(),
+            enabled = hasProviderCredentials,
             onClick = {
-                val draft = currentDraft()
-                onSave(draft)
-                onBrowseFolders(draft)
+                val (c, w) = currentDrafts()
+                onSave(c, w)
+                onBrowseFolders(c, w)
             },
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -850,12 +1070,12 @@ private fun WebDavSettingsTab(
                 modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text("瀏覽並選擇雲端資料夾")
+            Text(strings.browseCloudFolderBtn)
         }
 
         HorizontalDivider(color = palette.divider)
 
-        SectionLabel("雲端同步策略（省流量與本機暫存）")
+        SectionLabel(strings.syncStrategySection)
 
         WebDavSyncMode.entries.forEach { mode ->
             val isSelected = syncMode == mode
@@ -871,12 +1091,8 @@ private fun WebDavSettingsTab(
                     )
                     .clickable {
                         syncMode = mode
-                        onSave(
-                            currentDraft().copy(
-                                syncMode = mode,
-                                autoSyncEnabled = mode != WebDavSyncMode.MANUAL_ONLY
-                            )
-                        )
+                        val (c, w) = currentDrafts(overrideSyncMode = mode)
+                        onSave(c, w)
                     }
             ) {
                 Row(
@@ -894,7 +1110,7 @@ private fun WebDavSettingsTab(
                         if (isSelected) {
                             Icon(
                                 imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = "已選擇",
+                                contentDescription = null,
                                 tint = palette.accent,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -910,14 +1126,14 @@ private fun WebDavSettingsTab(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = mode.displayName,
+                            text = strings.syncModeTitle(mode),
                             color = palette.inkPrimary,
                             fontSize = 14.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = mode.description,
+                            text = strings.syncModeDescription(mode),
                             color = palette.inkSecondary,
                             fontSize = 12.sp,
                             lineHeight = 17.sp
@@ -940,7 +1156,7 @@ private fun WebDavSettingsTab(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "定時推送間隔：每 $syncIntervalMinutes 分鐘推送一次",
+                        text = "${strings.syncIntervalMinutesLabel}: $syncIntervalMinutes min",
                         color = palette.inkPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
@@ -956,9 +1172,10 @@ private fun WebDavSettingsTab(
                                 selected = syncIntervalMinutes == preset,
                                 onClick = {
                                     syncIntervalMinutes = preset
-                                    onSave(currentDraft().copy(syncIntervalMinutes = preset))
+                                    val (c, w) = currentDrafts(overrideInterval = preset)
+                                    onSave(c, w)
                                 },
-                                label = { Text("${preset}分", fontSize = 12.sp, maxLines = 1) }
+                                label = { Text("${preset}m", fontSize = 12.sp, maxLines = 1) }
                             )
                         }
                     }
@@ -966,39 +1183,13 @@ private fun WebDavSettingsTab(
                         value = syncIntervalMinutes.toFloat().coerceIn(1f, 120f),
                         onValueChange = { syncIntervalMinutes = it.roundToInt().coerceIn(1, 120) },
                         onValueChangeFinished = {
-                            onSave(currentDraft().copy(syncIntervalMinutes = syncIntervalMinutes))
+                            val (c, w) = currentDrafts(overrideInterval = syncIntervalMinutes)
+                            onSave(c, w)
                         },
                         valueRange = 1f..120f
                     )
-                    Text(
-                        text = "僅在該時段內有本地編輯修改時才會批次上傳異動檔案；若未編輯則完全不發起 WebDAV 連線。",
-                        color = palette.inkSecondary,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp
-                    )
                 }
             }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = palette.surfaceElevated,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(0.8.dp, palette.divider, RoundedCornerShape(10.dp))
-        ) {
-            val pendingSuffix = if (pendingCloudUploadCount > 0) {
-                "\n目前本機有 $pendingCloudUploadCount 份已安全保存的檔案等待推送至雲端。"
-            } else {
-                ""
-            }
-            Text(
-                text = "✓ 本機密集保存始終開啟：無論選擇哪種雲端同步策略，每次編輯停筆約 0.75 秒及切換背景時都會以原子寫入安全保存在本機，下次重啟直接讀取最新進度，不會遺失任何稿件。$pendingSuffix",
-                color = palette.inkSecondary,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-                modifier = Modifier.padding(11.dp)
-            )
         }
 
         Row(
@@ -1006,11 +1197,11 @@ private fun WebDavSettingsTab(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             OutlinedButton(
-                enabled = !isTesting && serverUrl.isNotBlank(),
+                enabled = !isTesting && hasProviderCredentials,
                 onClick = {
-                    val draft = currentDraft()
-                    onSave(draft)
-                    onTest(draft)
+                    val (c, w) = currentDrafts()
+                    onSave(c, w)
+                    onTest(c, w)
                 },
                 modifier = Modifier.weight(1f)
             ) {
@@ -1018,36 +1209,33 @@ private fun WebDavSettingsTab(
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(modifier = Modifier.width(6.dp))
                 }
-                Text("測試連接")
+                Text(strings.testConnectionBtn)
             }
 
             Button(
-                onClick = { onSave(currentDraft()) },
+                onClick = {
+                    val (c, w) = currentDrafts()
+                    onSave(c, w)
+                },
                 modifier = Modifier.weight(1f)
             ) {
-                Text("儲存設定")
+                Text(strings.saveCloudConfigBtn)
             }
         }
 
-        if (enabled && serverUrl.isNotBlank()) {
+        if (enabled && hasProviderCredentials) {
             OutlinedButton(
                 enabled = !missingRequiredFolder,
                 onClick = {
-                    onSave(currentDraft())
+                    val (c, w) = currentDrafts()
+                    onSave(c, w)
                     onSyncNow()
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                val pendingTag = if (pendingCloudUploadCount > 0) "（$pendingCloudUploadCount 份待上傳）" else ""
-                Text(
-                    if (missingRequiredFolder) {
-                        "請先指定雲端資料夾再執行同步"
-                    } else if (cleanedFolder.isNotEmpty()) {
-                        "立即與 /$cleanedFolder 雙向同步$pendingTag"
-                    } else {
-                        "立即執行雙向全量同步$pendingTag"
-                    }
-                )
+                val pendingTag = if (pendingCloudUploadCount > 0) " ($pendingCloudUploadCount)" else ""
+                val folderTag = if (cleanedFolder.isNotEmpty()) " · /$cleanedFolder" else ""
+                Text("${strings.syncNowBtn}$folderTag$pendingTag")
             }
         }
 
@@ -1065,13 +1253,6 @@ private fun WebDavSettingsTab(
                 )
             }
         }
-
-        Text(
-            text = "提示：建議先填寫網址與帳密，點擊「瀏覽並選擇雲端資料夾」直接進入雲端目錄並選擇或新建專屬小說資料夾（如 /我的坚果云/TypeHush）；所有憑證均以 Android Keystore AES-256-GCM 加密儲存於本機。",
-            color = palette.inkSecondary,
-            fontSize = 12.sp,
-            lineHeight = 18.sp
-        )
     }
 }
 

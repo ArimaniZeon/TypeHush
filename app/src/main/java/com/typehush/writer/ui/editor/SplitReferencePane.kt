@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -71,15 +70,10 @@ import com.typehush.writer.domain.LoreCategory
 import com.typehush.writer.domain.LoreExportFormat
 import com.typehush.writer.domain.LoreImportMode
 import com.typehush.writer.domain.NovelTextStats
+import com.typehush.writer.ui.i18n.LocalAppStrings
 import com.typehush.writer.ui.theme.LocalTypeHushPalette
 import com.typehush.writer.ui.theme.toComposeFontFamily
 
-/**
- * Pomera DM250-style Split-Screen Reference & Lore Editor Pane.
- * Allows side-by-side (landscape) or top/bottom (portrait) editing of Character Profiles,
- * Outlines, Worldbuilding, Foreshadowing, or any existing chapter, with direct Export/Import
- * support for external AI novel organization.
- */
 @Composable
 fun SplitReferencePane(
     filePath: String?,
@@ -99,6 +93,7 @@ fun SplitReferencePane(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTypeHushPalette.current
+    val strings = LocalAppStrings.current
     val focusRequester = remember { FocusRequester() }
     var isFocused by remember { mutableStateOf(false) }
     var showFileDropdown by remember { mutableStateOf(false) }
@@ -110,16 +105,15 @@ fun SplitReferencePane(
     }
 
     val activeCategory = LoreCategory.entries.firstOrNull { it.relativePath == filePath }
-    val displayTitle = activeCategory?.title
+    val displayTitle = activeCategory?.let { strings.loreCategoryShort(it) }
         ?: filePath?.substringAfterLast('/')?.removeSuffix(".md")
-        ?: "人物設定"
+        ?: strings.loreCategoryShort(LoreCategory.CHARACTERS)
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(palette.surfaceElevated.copy(alpha = 0.72f))
     ) {
-        // Compact header bar with Lore tabs + File picker + Export/Import + Close
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -138,7 +132,7 @@ fun SplitReferencePane(
                 LoreCategory.entries.forEach { cat ->
                     val selected = cat == activeCategory
                     Text(
-                        text = cat.shortLabel,
+                        text = strings.loreCategoryShort(cat),
                         color = if (selected) palette.accent else palette.inkSecondary,
                         fontSize = 11.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -157,7 +151,7 @@ fun SplitReferencePane(
 
                 Box {
                     Text(
-                        text = if (activeCategory == null) "📄 $displayTitle ▾" else "其他檔 ▾",
+                        text = if (activeCategory == null) "📄 $displayTitle ▾" else strings.otherFileMenu,
                         color = if (activeCategory == null) palette.accent else palette.inkSecondary,
                         fontSize = 11.sp,
                         maxLines = 1,
@@ -175,7 +169,7 @@ fun SplitReferencePane(
                     ) {
                         if (allFiles.isEmpty()) {
                             DropdownMenuItem(
-                                text = { Text("尚無其他檔案", fontSize = 12.sp) },
+                                text = { Text(strings.noOtherFiles, fontSize = 12.sp) },
                                 onClick = { showFileDropdown = false }
                             )
                         } else {
@@ -199,7 +193,6 @@ fun SplitReferencePane(
                 }
             }
 
-            // Export / Import for external AI organization
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
@@ -212,12 +205,12 @@ fun SplitReferencePane(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.ImportExport,
-                    contentDescription = "匯入／匯出設定與 AI 整理包",
+                    contentDescription = strings.importExportBtn,
                     tint = palette.accent,
                     modifier = Modifier.size(13.dp)
                 )
                 Text(
-                    text = "匯入/匯出",
+                    text = strings.importExportBtn,
                     color = palette.accent,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold
@@ -230,14 +223,13 @@ fun SplitReferencePane(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = "關閉分割畫面",
+                    contentDescription = strings.close,
                     tint = palette.inkSecondary,
                     modifier = Modifier.size(16.dp)
                 )
             }
         }
 
-        // Subtle focus & status strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -246,7 +238,7 @@ fun SplitReferencePane(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "$displayTitle · ${stats.novelWordCount} 字${if (hasUnsavedChanges) " · 儲存中…" else ""}",
+                text = "$displayTitle · ${stats.novelWordCount} ${strings.wordsUnit}${if (hasUnsavedChanges) " · ${strings.savingEllipsis}" else ""}",
                 color = if (isFocused) palette.accent else palette.inkSecondary,
                 fontSize = 10.sp,
                 fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Normal,
@@ -255,7 +247,7 @@ fun SplitReferencePane(
                 modifier = Modifier.weight(1f)
             )
             Text(
-                text = "Alt+W 切回主稿",
+                text = strings.switchToMainHint,
                 color = palette.inkSecondary.copy(alpha = 0.75f),
                 fontSize = 10.sp,
                 modifier = Modifier
@@ -270,7 +262,6 @@ fun SplitReferencePane(
             thickness = if (isFocused) 1.dp else 0.6.dp
         )
 
-        // Editable Markdown body for character sheets / outlines / secondary chapter
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -280,7 +271,7 @@ fun SplitReferencePane(
         ) {
             if (textFieldValue.text.isEmpty()) {
                 Text(
-                    text = "在此記錄人物設定、世界觀或劇情大綱…\n點擊右上「匯入/匯出」可打包全書交給外部 AI 整理，再一鍵匯回。",
+                    text = strings.splitPlaceholder,
                     color = palette.inkSecondary.copy(alpha = 0.55f),
                     fontSize = (editorSettings.fontSizeSp - 3f).coerceAtLeast(13f).sp,
                     lineHeight = ((editorSettings.fontSizeSp - 3f).coerceAtLeast(13f) * 1.6f).sp
@@ -334,10 +325,6 @@ fun SplitReferencePane(
     }
 }
 
-/**
- * Dialog for exporting novel lore sheets / Full Novel AI Organizer bundles and importing
- * Markdown, plain text, or TypeHush JSON lore files from storage or clipboard.
- */
 @Composable
 fun NovelLoreTransferDialog(
     onExportToFile: (LoreExportFormat) -> Unit,
@@ -347,6 +334,7 @@ fun NovelLoreTransferDialog(
     onDismiss: () -> Unit
 ) {
     val palette = LocalTypeHushPalette.current
+    val strings = LocalAppStrings.current
     var importMode by remember { mutableStateOf(LoreImportMode.OVERWRITE) }
 
     AlertDialog(
@@ -357,7 +345,7 @@ fun NovelLoreTransferDialog(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "設定集與全書 AI 整理匯入／匯出",
+                    text = strings.loreTransferTitle,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
@@ -365,7 +353,7 @@ fun NovelLoreTransferDialog(
                 IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "關閉",
+                        contentDescription = strings.close,
                         tint = palette.inkSecondary
                     )
                 }
@@ -377,7 +365,7 @@ fun NovelLoreTransferDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "匯出給外部 AI（ChatGPT / Claude / Gemini）整理或備份",
+                    text = strings.exportForAiHeading,
                     color = palette.accent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
@@ -396,13 +384,13 @@ fun NovelLoreTransferDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = format.displayName,
+                                text = strings.loreExportName(format),
                                 color = palette.inkPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = format.description,
+                                text = strings.loreExportDescription(format),
                                 color = palette.inkSecondary,
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp
@@ -421,7 +409,7 @@ fun NovelLoreTransferDialog(
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("匯出檔案", fontSize = 12.sp)
+                                    Text(strings.exportFileBtn, fontSize = 12.sp)
                                 }
                                 OutlinedButton(
                                     onClick = { onCopyExportToClipboard(format) },
@@ -433,7 +421,7 @@ fun NovelLoreTransferDialog(
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("複製全文", fontSize = 12.sp)
+                                    Text(strings.copyAllBtn, fontSize = 12.sp)
                                 }
                             }
                         }
@@ -443,13 +431,13 @@ fun NovelLoreTransferDialog(
                 HorizontalDivider(color = palette.divider)
 
                 Text(
-                    text = "匯入設定檔或外部 AI 整理結果",
+                    text = strings.importHeading,
                     color = palette.accent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "支援自動識別 TypeHush JSON 封包、含 `<!-- TYPEHUSH_LORE: ... -->` 分段標記的多份設定，以及任意 `.md` / `.txt` 文字檔。",
+                    text = strings.importFormatHint,
                     color = palette.inkSecondary,
                     fontSize = 11.sp,
                     lineHeight = 16.sp
@@ -460,7 +448,7 @@ fun NovelLoreTransferDialog(
                         FilterChip(
                             selected = importMode == mode,
                             onClick = { importMode = mode },
-                            label = { Text(mode.displayName, fontSize = 11.sp) }
+                            label = { Text(strings.loreImportModeName(mode), fontSize = 11.sp) }
                         )
                     }
                 }
@@ -479,7 +467,7 @@ fun NovelLoreTransferDialog(
                             modifier = Modifier.size(15.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("選取檔案匯入", fontSize = 12.sp)
+                        Text(strings.pickFileImportBtn, fontSize = 12.sp)
                     }
                     OutlinedButton(
                         onClick = { onImportFromClipboard(importMode) },
@@ -491,14 +479,14 @@ fun NovelLoreTransferDialog(
                             modifier = Modifier.size(15.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("從剪貼簿匯入", fontSize = 12.sp)
+                        Text(strings.pasteClipboardImportBtn, fontSize = 12.sp)
                     }
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("關閉")
+                Text(strings.close)
             }
         }
     )

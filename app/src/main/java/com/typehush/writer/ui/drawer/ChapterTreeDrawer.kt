@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import com.typehush.writer.data.model.LibrarySearchResult
 import com.typehush.writer.data.model.NovelNode
 import com.typehush.writer.data.model.SyncState
+import com.typehush.writer.ui.i18n.LocalAppStrings
 import com.typehush.writer.ui.theme.LocalTypeHushPalette
 
 private data class FlattenedTreeItem(
@@ -100,6 +101,7 @@ fun ChapterTreeDrawer(
     onOpenSettings: () -> Unit
 ) {
     val palette = LocalTypeHushPalette.current
+    val strings = LocalAppStrings.current
 
     var showNewChapterDialogFor by remember { mutableStateOf<String?>(null) }
     var isNewChapterRoot by remember { mutableStateOf(false) }
@@ -144,25 +146,25 @@ fun ChapterTreeDrawer(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "TypeHush · 書庫",
+                        text = strings.libraryTitle,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         color = palette.inkPrimary
                     )
                     Text(
                         text = when {
-                            isSyncing -> "正在同步 WebDAV……"
-                            !webDavEnabled -> "本地離線模式"
+                            isSyncing -> "${strings.syncNowBtn}…"
+                            !webDavEnabled -> "Offline"
                             pendingUploadCount > 0 -> {
                                 val modePrefix = syncPolicyLabel.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
-                                "${modePrefix}本機 $pendingUploadCount 份待上傳"
+                                "${modePrefix}$pendingUploadCount pending"
                             }
                             lastSyncLabel != null -> {
-                                val modeSuffix = syncPolicyLabel.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
-                                "上次同步：$lastSyncLabel$modeSuffix"
+                                val modeSuffix = syncPolicyLabel.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                                "$lastSyncLabel$modeSuffix"
                             }
                             syncPolicyLabel.isNotBlank() -> syncPolicyLabel
-                            else -> "WebDAV 已啟用"
+                            else -> strings.tabCloudSync
                         },
                         fontSize = 12.sp,
                         color = if (webDavEnabled && pendingUploadCount > 0) palette.accent else palette.inkSecondary
@@ -175,7 +177,7 @@ fun ChapterTreeDrawer(
                 }) {
                     Icon(
                         imageVector = Icons.Rounded.CreateNewFolder,
-                        contentDescription = "新增書目資料夾",
+                        contentDescription = strings.newFolderBtn,
                         tint = palette.inkPrimary
                     )
                 }
@@ -186,7 +188,7 @@ fun ChapterTreeDrawer(
                 }) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
-                        contentDescription = "新增章節",
+                        contentDescription = strings.newChapterBtn,
                         tint = palette.accent
                     )
                 }
@@ -205,7 +207,7 @@ fun ChapterTreeDrawer(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Search,
-                    contentDescription = "搜尋書庫",
+                    contentDescription = strings.searchLibraryPlaceholder,
                     tint = palette.inkSecondary,
                     modifier = Modifier.size(18.dp)
                 )
@@ -213,7 +215,7 @@ fun ChapterTreeDrawer(
                 Box(modifier = Modifier.weight(1f)) {
                     if (searchQuery.isEmpty()) {
                         Text(
-                            text = "搜尋全書庫文件與正文…",
+                            text = strings.searchLibraryPlaceholder,
                             fontSize = 13.sp,
                             color = palette.inkSecondary.copy(alpha = 0.65f),
                             maxLines = 1,
@@ -337,7 +339,7 @@ fun ChapterTreeDrawer(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "書庫目前為空白，點擊右上角「+」建立章節或設定 WebDAV 同步",
+                                text = strings.emptyLibraryHint,
                                 color = palette.inkSecondary,
                                 fontSize = 13.sp,
                                 lineHeight = 19.sp
@@ -401,13 +403,13 @@ fun ChapterTreeDrawer(
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.Sync,
-                            contentDescription = "同步 WebDAV",
+                            contentDescription = strings.syncNowBtn,
                             tint = palette.accent,
                             modifier = Modifier.size(18.dp)
                         )
                     }
                     Text(
-                        text = if (webDavEnabled) "立即同步" else "配置 WebDAV",
+                        text = if (webDavEnabled) strings.syncNowBtn else strings.configureCloudSync,
                         color = palette.accent,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
@@ -417,7 +419,7 @@ fun ChapterTreeDrawer(
                 IconButton(onClick = onOpenSettings) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
-                        contentDescription = "設定",
+                        contentDescription = strings.settings,
                         tint = palette.inkSecondary
                     )
                 }

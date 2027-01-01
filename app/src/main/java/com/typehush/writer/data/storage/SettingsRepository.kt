@@ -58,6 +58,14 @@ class SettingsRepository(private val context: Context) {
             webDav = settings.webDav.copy(
                 password = CryptoHelper.encrypt(settings.webDav.password)
             ),
+            cloudSync = settings.cloudSync?.let { cloud ->
+                cloud.copy(
+                    googleDriveAccessToken = CryptoHelper.encrypt(cloud.googleDriveAccessToken),
+                    oneDriveAccessToken = CryptoHelper.encrypt(cloud.oneDriveAccessToken),
+                    dropboxAccessToken = CryptoHelper.encrypt(cloud.dropboxAccessToken),
+                    githubToken = CryptoHelper.encrypt(cloud.githubToken)
+                )
+            },
             aiProfiles = settings.aiProfiles.map { profile ->
                 profile.copy(apiKey = CryptoHelper.encrypt(profile.apiKey))
             },
@@ -72,6 +80,14 @@ class SettingsRepository(private val context: Context) {
             webDav = settings.webDav.copy(
                 password = CryptoHelper.decrypt(settings.webDav.password)
             ),
+            cloudSync = settings.cloudSync?.let { cloud ->
+                cloud.copy(
+                    googleDriveAccessToken = CryptoHelper.decrypt(cloud.googleDriveAccessToken),
+                    oneDriveAccessToken = CryptoHelper.decrypt(cloud.oneDriveAccessToken),
+                    dropboxAccessToken = CryptoHelper.decrypt(cloud.dropboxAccessToken),
+                    githubToken = CryptoHelper.decrypt(cloud.githubToken)
+                )
+            },
             aiProfiles = settings.aiProfiles.map { profile ->
                 profile.copy(apiKey = CryptoHelper.decrypt(profile.apiKey))
             },

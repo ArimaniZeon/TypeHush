@@ -75,6 +75,7 @@ import com.typehush.writer.data.model.NovelNode
 import com.typehush.writer.domain.DailyWordCountTracker
 import com.typehush.writer.domain.DailyWritingSummary
 import com.typehush.writer.domain.NovelLoreTransferHelper
+import com.typehush.writer.ui.i18n.LocalAppStrings
 import com.typehush.writer.ui.theme.LocalTypeHushPalette
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -90,7 +91,7 @@ data class PomeraCommandItem(
 )
 
 /**
- * Computes 1-based cursor line and column from [text] and [cursorOffset] for Pomera status strip.
+ * Computes 1-based cursor line and column from [text] and [cursorOffset] for the minimal status strip.
  */
 internal fun computeCursorLineAndColumn(text: String, cursorOffset: Int): Pair<Int, Int> {
     val safeOffset = cursorOffset.coerceIn(0, text.length)
@@ -107,8 +108,9 @@ internal fun computeCursorLineAndColumn(text: String, cursorOffset: Int): Pair<I
 }
 
 /**
- * Authentic King Jim Pomera DM250-inspired dedicated machine status strip shown during
- * Focus Mode when Pomera Dedicated Machine Mode is active.
+ * Unified ultra-minimal dedicated writing status strip integrated into normal writing mode
+ * and Focus Mode alike — displays word count, daily progress, cursor L:C, clock, battery,
+ * and quick one-tap controls without branding clutter.
  */
 @Composable
 fun PomeraDedicatedStatusBar(
@@ -117,17 +119,22 @@ fun PomeraDedicatedStatusBar(
     dailySummary: DailyWritingSummary,
     cursorLine: Int,
     cursorCol: Int,
+    isFocusModeActive: Boolean,
     isSplitScreenOpen: Boolean,
     isDoNotDisturbActive: Boolean,
     isHardwareKeyboardConnected: Boolean,
+    showSoftKeyboardWarning: Boolean = false,
     onOpenDailyStats: () -> Unit,
     onToggleSplitScreen: () -> Unit,
+    onToggleFocusMode: () -> Unit,
     onOpenCommandPalette: () -> Unit,
-    onOpenSymbolPicker: () -> Unit,
-    onExitFocusMode: () -> Unit,
+    onOpenMarkdownPicker: () -> Unit,
+    onToggleQuickToolbar: (() -> Unit)? = null,
+    onOpenPhysicalKeyboardSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTypeHushPalette.current
+    val strings = LocalAppStrings.current
     val context = LocalContext.current
     var clockLabel by remember { mutableStateOf("") }
     var batteryPct by remember { mutableIntStateOf(-1) }
@@ -150,7 +157,7 @@ fun PomeraDedicatedStatusBar(
             .fillMaxWidth()
             .background(palette.toolbarBackground)
     ) {
-        HorizontalDivider(color = palette.divider, thickness = 0.8.dp)
+        HorizontalDivider(color = palette.divider, thickness = 0.7.dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -163,38 +170,23 @@ fun PomeraDedicatedStatusBar(
                     .weight(1f)
                     .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
+                if (isHardwareKeyboardConnected) {
+                    Text(
+                        text = "⌨",
+                        color = palette.accent,
+                        fontSize = 11.sp
+                    )
+                }
                 Text(
-                    text = if (isHardwareKeyboardConnected) "⌨ POMERA" else "POMERA",
-                    color = palette.accent,
-                    fontFamily = mono,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = chapterTitle.removeSuffix(".md").ifBlank { "未命名" },
-                    color = palette.inkPrimary,
-                    fontFamily = mono,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "│",
-                    color = palette.divider,
-                    fontFamily = mono,
-                    fontSize = 11.sp
-                )
-                Text(
-                    text = "本篇 $chapterWordCount 字",
+                    text = "$chapterWordCount ${strings.wordsUnit}",
                     color = palette.inkSecondary,
                     fontFamily = mono,
                     fontSize = 11.sp
                 )
                 Text(
-                    text = "今日 +$todayCount/${dailySummary.dailyGoal} ($progressPct%)",
+                    text = "${strings.todayLabel} +$todayCount/${dailySummary.dailyGoal} ($progressPct%)",
                     color = if (dailySummary.goalReached) palette.accent else palette.inkPrimary,
                     fontFamily = mono,
                     fontSize = 11.sp,
@@ -212,7 +204,7 @@ fun PomeraDedicatedStatusBar(
                 )
                 if (isDoNotDisturbActive) {
                     Text(
-                        text = "[勿擾]",
+                        text = "[${strings.dndTag}]",
                         color = palette.accent,
                         fontFamily = mono,
                         fontSize = 10.sp,
@@ -234,25 +226,39 @@ fun PomeraDedicatedStatusBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                PomeraMiniActionChip(
-                    label = if (isSplitScreenOpen) "分割✓" else "分割",
+                if (showSoftKeyboardWarning && onOpenPhysicalKeyboardSettings != null) {
+                    MinimalStatusChip(
+                        label = strings.hideSoftKbdHint,
+                        highlighted = true,
+                        onClick = onOpenPhysicalKeyboardSettings
+                    )
+                }
+                MinimalStatusChip(
+                    label = if (isSplitScreenOpen) strings.splitActiveBtn else strings.splitBtn,
                     highlighted = isSplitScreenOpen,
                     onClick = onToggleSplitScreen
                 )
-                PomeraMiniActionChip(
-                    label = "電電MD",
+                MinimalStatusChip(
+                    label = strings.mdBtn,
                     highlighted = false,
-                    onClick = onOpenSymbolPicker
+                    onClick = onOpenMarkdownPicker
                 )
-                PomeraMiniActionChip(
-                    label = "MENU",
-                    highlighted = true,
+                if (onToggleQuickToolbar != null) {
+                    MinimalStatusChip(
+                        label = strings.toolbarBtn,
+                        highlighted = false,
+                        onClick = onToggleQuickToolbar
+                    )
+                }
+                MinimalStatusChip(
+                    label = if (isFocusModeActive) strings.exitFocusBtn else strings.focusBtn,
+                    highlighted = isFocusModeActive,
+                    onClick = onToggleFocusMode
+                )
+                MinimalStatusChip(
+                    label = strings.menuBtn,
+                    highlighted = false,
                     onClick = onOpenCommandPalette
-                )
-                PomeraMiniActionChip(
-                    label = "退出",
-                    highlighted = false,
-                    onClick = onExitFocusMode
                 )
             }
         }
@@ -260,7 +266,7 @@ fun PomeraDedicatedStatusBar(
 }
 
 @Composable
-private fun PomeraMiniActionChip(
+private fun MinimalStatusChip(
     label: String,
     highlighted: Boolean,
     onClick: () -> Unit
@@ -295,9 +301,7 @@ private fun readBatteryPercentage(context: android.content.Context): Int {
 }
 
 /**
- * Pomera DM250 `MENU` / Keyboard-First Command Palette (`Ctrl+K` / `Alt+M` / `F1`).
- * Supports instant fuzzy filtering, Up/Down arrows, Enter execution, 1-9 direct launch
- * (when query is empty), and Esc dismissal.
+ * Keyboard-first Command Palette (`Ctrl+K` / `Alt+M` / `F1`).
  */
 @Composable
 fun KeyboardCommandPaletteDialog(
@@ -305,6 +309,7 @@ fun KeyboardCommandPaletteDialog(
     onDismiss: () -> Unit
 ) {
     val palette = LocalTypeHushPalette.current
+    val strings = LocalAppStrings.current
     val focusRequester = remember { FocusRequester() }
     var query by remember { mutableStateOf("") }
     var selectedIndex by remember { mutableIntStateOf(0) }
@@ -362,14 +367,14 @@ fun KeyboardCommandPaletteDialog(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Pomera 全鍵盤指令面板",
+                        text = strings.commandPaletteTitle,
                         color = palette.inkPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "↑↓選擇 · Enter執行 · 1-9直選 · Esc關閉",
+                        text = strings.commandPaletteHint,
                         color = palette.inkSecondary,
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace
@@ -397,7 +402,7 @@ fun KeyboardCommandPaletteDialog(
                     Box(modifier = Modifier.weight(1f)) {
                         if (query.isEmpty()) {
                             Text(
-                                text = "輸入指令關鍵字，或直接按 1–9 快速執行…",
+                                text = strings.commandPaletteSearchPlaceholder,
                                 color = palette.inkSecondary.copy(alpha = 0.65f),
                                 fontSize = 13.sp
                             )
@@ -534,9 +539,7 @@ fun KeyboardCommandPaletteDialog(
 }
 
 /**
- * Keyboard-first fuzzy file switcher (`Ctrl+P` / `Alt+O`):
- * - `Enter`: Open in main editor
- * - `Shift+Enter`: Open in split reference pane
+ * Keyboard-first fuzzy file switcher (`Ctrl+P` / `Alt+O`).
  */
 @Composable
 fun QuickFileSwitcherDialog(
@@ -548,6 +551,7 @@ fun QuickFileSwitcherDialog(
     onDismiss: () -> Unit
 ) {
     val palette = LocalTypeHushPalette.current
+    val strings = LocalAppStrings.current
     val focusRequester = remember { FocusRequester() }
     var query by remember { mutableStateOf("") }
     var selectedIndex by remember { mutableIntStateOf(0) }
@@ -590,14 +594,14 @@ fun QuickFileSwitcherDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "快速切換章節／設定檔",
+                        text = strings.quickSwitcherTitle,
                         color = palette.inkPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "Enter 主稿 · Shift+Enter 分割",
+                        text = strings.quickSwitcherHint,
                         color = palette.inkSecondary,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 10.sp
@@ -625,7 +629,7 @@ fun QuickFileSwitcherDialog(
                     Box(modifier = Modifier.weight(1f)) {
                         if (query.isEmpty()) {
                             Text(
-                                text = "輸入章節或設定檔名稱…",
+                                text = strings.quickSwitcherPlaceholder,
                                 color = palette.inkSecondary.copy(alpha = 0.65f),
                                 fontSize = 13.sp
                             )
@@ -687,7 +691,7 @@ fun QuickFileSwitcherDialog(
 
                 if (filtered.isEmpty()) {
                     Text(
-                        text = "找不到符合的檔案",
+                        text = strings.noMatchingFiles,
                         color = palette.inkSecondary,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(16.dp)
@@ -748,7 +752,7 @@ fun QuickFileSwitcherDialog(
                                 }
                                 if (node.relativePath == activeFilePath) {
                                     Text(
-                                        text = "主稿",
+                                        text = strings.mainBadge,
                                         color = palette.accent,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
@@ -757,7 +761,7 @@ fun QuickFileSwitcherDialog(
                                 }
                                 if (node.relativePath == splitPaneFilePath) {
                                     Text(
-                                        text = "分割",
+                                        text = strings.splitBadge,
                                         color = palette.accent,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
@@ -765,7 +769,7 @@ fun QuickFileSwitcherDialog(
                                     )
                                 }
                                 Text(
-                                    text = "開在分割",
+                                    text = strings.openInSplitBtn,
                                     color = palette.inkSecondary,
                                     fontSize = 10.sp,
                                     modifier = Modifier
@@ -797,6 +801,7 @@ fun DailyWordStatsDialog(
     onDismiss: () -> Unit
 ) {
     val palette = LocalTypeHushPalette.current
+    val strings = LocalAppStrings.current
     var customGoalInput by remember(summary.dailyGoal) { mutableStateOf(summary.dailyGoal.toString()) }
     val todayDisplay = if (summary.todayNetWords > 0) summary.todayNetWords else summary.todayGrossAdded
     val progressPct = (summary.goalProgressFraction * 100f).toInt()
@@ -816,14 +821,14 @@ fun DailyWordStatsDialog(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "今日字數統計",
+                    text = strings.dailyStatsTitle,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "關閉",
+                        contentDescription = strings.close,
                         tint = palette.inkSecondary
                     )
                 }
@@ -848,13 +853,13 @@ fun DailyWordStatsDialog(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "今日淨增 $todayDisplay 字",
+                                    text = "${strings.todayNetWordsPrefix}$todayDisplay ${strings.wordsUnit}",
                                     color = palette.accent,
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "累計新增 ${summary.todayGrossAdded} 字 · 當前章節 $currentChapterWords 字",
+                                    text = "${strings.grossAddedLabel} ${summary.todayGrossAdded} · ${strings.currentDocLabel} $currentChapterWords",
                                     color = palette.inkSecondary,
                                     fontSize = 11.sp
                                 )
@@ -874,7 +879,7 @@ fun DailyWordStatsDialog(
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = "連續 ${summary.streakDays} 天",
+                                    text = "${strings.streakPrefix} ${summary.streakDays}${strings.streakDaysUnit}",
                                     color = palette.accent,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
@@ -894,9 +899,14 @@ fun DailyWordStatsDialog(
 
                         Text(
                             text = if (summary.goalReached) {
-                                "✓ 已達成今日 ${summary.dailyGoal} 字目標（$progressPct%）"
+                                String.format(strings.goalReachedTemplate, progressPct)
                             } else {
-                                "距離今日 ${summary.dailyGoal} 字目標還差 ${(summary.dailyGoal - todayDisplay).coerceAtLeast(0)} 字（$progressPct%）"
+                                String.format(
+                                    strings.goalRemainingTemplate,
+                                    (summary.dailyGoal - todayDisplay).coerceAtLeast(0),
+                                    summary.dailyGoal,
+                                    progressPct
+                                )
                             },
                             color = palette.inkSecondary,
                             fontSize = 11.sp
@@ -907,7 +917,7 @@ fun DailyWordStatsDialog(
                 // Last 7 days mini bar chart
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "近 7 日碼字紀錄",
+                        text = strings.last7DaysTitle,
                         color = palette.inkPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
@@ -927,7 +937,7 @@ fun DailyWordStatsDialog(
                             val words = maxOf(rec.netWordsDelta, 0).let { if (it > 0) it else rec.grossWordsAdded }
                             val ratio = (words.toFloat() / maxBarWords.toFloat()).coerceIn(0f, 1f)
                             val isToday = rec.dateKey == summary.todayDateKey
-                            val dayLabel = rec.dateKey.takeLast(5) // MM-dd
+                            val dayLabel = rec.dateKey.takeLast(5)
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Bottom,
@@ -954,7 +964,7 @@ fun DailyWordStatsDialog(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = if (isToday) "今日" else dayLabel,
+                                    text = if (isToday) strings.todayLabel else dayLabel,
                                     color = if (isToday) palette.accent else palette.inkSecondary,
                                     fontSize = 9.sp,
                                     fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
@@ -968,7 +978,7 @@ fun DailyWordStatsDialog(
                 // Daily goal selector
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "每日寫作目標",
+                        text = strings.dailyGoalTitle,
                         color = palette.inkPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
@@ -986,7 +996,7 @@ fun DailyWordStatsDialog(
                                     customGoalInput = preset.toString()
                                     onUpdateDailyGoal(preset)
                                 },
-                                label = { Text("${preset}字", fontSize = 11.sp) }
+                                label = { Text("$preset", fontSize = 11.sp) }
                             )
                         }
                     }
@@ -999,7 +1009,7 @@ fun DailyWordStatsDialog(
                             onValueChange = { raw ->
                                 customGoalInput = raw.filter { it.isDigit() }.take(5)
                             },
-                            label = { Text("自訂字數") },
+                            label = { Text(strings.customGoalLabel) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f)
@@ -1011,7 +1021,7 @@ fun DailyWordStatsDialog(
                                 }
                             }
                         ) {
-                            Text("套用", fontWeight = FontWeight.Bold)
+                            Text(strings.apply, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1019,7 +1029,7 @@ fun DailyWordStatsDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("完成", fontWeight = FontWeight.Bold)
+                Text(strings.done, fontWeight = FontWeight.Bold)
             }
         }
     )

@@ -263,7 +263,7 @@ class LocalNovelRepository(
         require(!file.exists()) { "檔案已存在：$relPath" }
         file.parentFile?.mkdirs()
         val displayTitle = cleanName.substringBeforeLast('.')
-        file.writeText("# $displayTitle\n\n　　", Charsets.UTF_8)
+        file.writeText("# $displayTitle\n\n", Charsets.UTF_8)
         relPath
     }
 

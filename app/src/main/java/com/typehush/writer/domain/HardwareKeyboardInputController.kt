@@ -154,6 +154,17 @@ data class CandidatePaginationState(
             // Page 3: Extended Denshochan Markdown & formatting
             "# H1", "### H3", "- 列表", "1. 編號", "[連結]()", "[%頁碼]", "[%%顯頁]", "`程式`", "表格"
         )
+
+        /**
+         * Universal, language-agnostic Markdown formatting items for quick 1-9 hardware
+         * keyboard application (`Ctrl+/`) — zero forced CJK punctuation.
+         */
+        val MARKDOWN_FORMAT_ITEMS: List<String> = listOf(
+            // Page 1: Core Markdown formatting
+            "# H1", "## H2", "### H3", "**B**", "*I*", "~~S~~", "`Code`", "> Quote", "- List",
+            // Page 2: Structure & extended Markdown
+            "1. List", "- [ ]", "[Link]()", "![Img]()", "---", "Table", "[^n]", "{Ruby|}", "==="
+        )
     }
 }
 

@@ -98,10 +98,9 @@ class MainActivity : ComponentActivity() {
             val isFocusModeActive = state.activeFilePath != null &&
                 !state.isPreviewMode &&
                 state.settings.editor.focusModeEnabled
-            val isPomeraDedicatedFocus = isFocusModeActive && state.settings.editor.pomeraFocusMachineMode
-            val immersiveActive = state.isFullscreen || isPomeraDedicatedFocus
+            val immersiveActive = state.isFullscreen
 
-            // Synchronize Android system bars (Immersive Fullscreen + Pomera Dedicated Focus Mode)
+            // Synchronize Android system bars (Immersive Fullscreen + Light/Dark status icons)
             LaunchedEffect(immersiveActive, palette.isDark) {
                 val controller = WindowInsetsControllerCompat(window, window.decorView)
                 controller.isAppearanceLightStatusBars = !palette.isDark
@@ -115,9 +114,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Keep screen awake like a dedicated Pomera DM250 writing machine during Pomera Focus Mode
-            LaunchedEffect(isPomeraDedicatedFocus) {
-                if (isPomeraDedicatedFocus) {
+            // Keep screen awake during Focus Mode so the display doesn't dim mid-thought
+            LaunchedEffect(isFocusModeActive) {
+                if (isFocusModeActive) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -138,10 +137,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Only suppress soft IME when Android officially recognizes a standard physical keyboard
-            // (where Gboard enters floating-pill mode) or when the user explicitly enables manual override.
-            // Non-standard BLE keyboards (where Android Physical Keyboard = Not connected) remain fully
-            // usable without fighting Gboard's IME window.
             val suppressSoftIme = HardwareKeyboardStatus.shouldSuppressSoftVirtualKeyboard(
                 recognition = hwStatus.recognition,
                 hideVirtualKeyboardSetting = state.settings.editor.hideVirtualKeyboardWithHardwareKeyboard,
@@ -154,7 +149,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            TypeHushTheme(readerTheme = state.settings.editor.theme) {
+            TypeHushTheme(
+                readerTheme = state.settings.editor.theme,
+                appLanguage = state.settings.language
+            ) {
                 TypeHushApp(
                     state = state,
                     viewModel = viewModel,
@@ -375,11 +373,6 @@ private fun TypeHushApp(
         }
     }
 
-    val isPomeraDedicatedFocus = state.activeFilePath != null &&
-        !state.isPreviewMode &&
-        state.settings.editor.focusModeEnabled &&
-        state.settings.editor.pomeraFocusMachineMode
-
     if (state.showSettings) {
         BackHandler { viewModel.closeSettings() }
         SettingsScreen(
@@ -395,13 +388,14 @@ private fun TypeHushApp(
             aiTestResult = state.aiTestResult,
             otaUpdateState = state.otaUpdateState,
             onBack = viewModel::closeSettings,
+            onUpdateLanguage = viewModel::updateAppLanguage,
             onUpdateEditor = viewModel::updateEditorSettings,
             onOpenSystemImePicker = onOpenSystemImePicker,
             onOpenPhysicalKeyboardSettings = onOpenPhysicalKeyboardSettings,
             onOpenDndPolicySettings = onOpenDndPolicySettings,
-            onUpdateWebDav = viewModel::updateWebDavConfig,
-            onTestWebDav = viewModel::testWebDavConnection,
-            onBrowseWebDavFolders = viewModel::openWebDavFolderBrowser,
+            onUpdateCloudSync = viewModel::updateCloudSyncConfig,
+            onTestCloudSync = viewModel::testCloudSyncConnection,
+            onBrowseCloudFolders = viewModel::openCloudFolderBrowser,
             onSyncNow = { viewModel.syncAllWebDav(silent = false) },
             onSelectAiProfile = viewModel::selectAiProfile,
             onSaveAiProfile = viewModel::saveAiProfile,
@@ -416,25 +410,21 @@ private fun TypeHushApp(
             onClearIgnoredVersion = viewModel::clearIgnoredUpdateVersion
         )
     } else {
-        // Press Back to exit Fullscreen or Pomera Dedicated Focus Mode naturally
-        BackHandler(enabled = state.isFullscreen || isPomeraDedicatedFocus) {
-            if (isPomeraDedicatedFocus) {
-                viewModel.toggleFocusMode()
-            } else {
-                viewModel.toggleFullscreen()
-            }
+        BackHandler(enabled = state.isFullscreen) {
+            viewModel.toggleFullscreen()
         }
 
+        val effectiveCloud = state.settings.effectiveCloudSync
         ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = !state.isFullscreen && !isPomeraDedicatedFocus,
+            gesturesEnabled = !state.isFullscreen,
             drawerContent = {
                 ChapterTreeDrawer(
                     tree = state.tree,
                     activeFilePath = state.activeFilePath,
                     collapsedFolderPaths = state.settings.collapsedFolderPaths,
-                    webDavEnabled = state.settings.webDav.enabled,
-                    syncPolicyLabel = state.settings.webDav.syncPolicyShortLabel,
+                    webDavEnabled = effectiveCloud.enabled,
+                    syncPolicyLabel = "${effectiveCloud.provider.displayName} · ${effectiveCloud.displayRemoteFolderPath}",
                     pendingUploadCount = state.pendingCloudUploadCount,
                     isSyncing = state.isSyncing,
                     lastSyncLabel = state.lastSyncLabel,
@@ -474,6 +464,7 @@ private fun TypeHushApp(
                 activeFilePath = state.activeFilePath,
                 hasActiveFile = state.activeFilePath != null,
                 textFieldValue = state.textFieldValue,
+                cursorRestoreToken = state.cursorRestoreToken,
                 stats = state.stats,
                 dailyWritingSummary = state.dailyWritingSummary,
                 allWorkspaceFiles = state.allWorkspaceFiles,

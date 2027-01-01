@@ -113,7 +113,9 @@ import com.typehush.writer.domain.LoreCategory
 import com.typehush.writer.domain.LoreExportFormat
 import com.typehush.writer.domain.LoreImportMode
 import com.typehush.writer.domain.NovelTextStats
+import com.typehush.writer.ui.i18n.LocalAppStrings
 import com.typehush.writer.ui.theme.LocalTypeHushPalette
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 enum class TopSyncIndicator {
@@ -130,6 +132,7 @@ fun EditorScreen(
     activeFilePath: String?,
     hasActiveFile: Boolean,
     textFieldValue: TextFieldValue,
+    cursorRestoreToken: Int = 0,
     stats: NovelTextStats,
     dailyWritingSummary: DailyWritingSummary,
     allWorkspaceFiles: List<NovelNode>,
@@ -177,6 +180,7 @@ fun EditorScreen(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTypeHushPalette.current
+    val strings = LocalAppStrings.current
     val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
     val realKeyboardController = LocalSoftwareKeyboardController.current
@@ -203,8 +207,7 @@ fun EditorScreen(
     var splitFocusRequestToken by remember { mutableIntStateOf(0) }
 
     val isFocusModeActive = hasActiveFile && !isPreviewMode && editorSettings.focusModeEnabled
-    val isPomeraDedicatedFocus = isFocusModeActive && editorSettings.pomeraFocusMachineMode
-    val isImmersiveChromeHidden = isFullscreen || isPomeraDedicatedFocus
+    val isImmersiveChromeHidden = isFullscreen
     val todayWordDisplay = if (dailyWritingSummary.todayNetWords > 0) {
         dailyWritingSummary.todayNetWords
     } else {
@@ -213,7 +216,6 @@ fun EditorScreen(
     val (cursorLine, cursorCol) = remember(textFieldValue.text, textFieldValue.selection.end) {
         computeCursorLineAndColumn(textFieldValue.text, textFieldValue.selection.end)
     }
-    val isComposingCjk = textFieldValue.composition != null
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val imeHeightDp = with(density) { imeBottomPx.toDp() }
     val isFullVirtualKeyboardVisible = imeHeightDp > 140.dp
@@ -240,9 +242,7 @@ fun EditorScreen(
         }
     }
 
-    // Passive diagnostic ONLY: never call hideSoftInputFromWindow() in a loop here, because
-    // forcibly killing Gboard whenever its window exceeds 140dp interrupts CJK composing and
-    // causes an endless flash-close loop on BLE keyboards that do not trigger Gboard's floating pill.
+    // Passive diagnostic ONLY: never call hideSoftInputFromWindow() in a loop here
     LaunchedEffect(shouldSuppressVirtualKeyboard, isFullVirtualKeyboardVisible) {
         sawFullVirtualKeyboardWithHardware = shouldSuppressVirtualKeyboard && isFullVirtualKeyboardVisible
     }
@@ -304,6 +304,14 @@ fun EditorScreen(
         }
     }
 
+    // Scroll smoothly to the restored cursor position whenever a document is opened
+    LaunchedEffect(cursorRestoreToken, editTextRef, viewportHeightPx) {
+        if (cursorRestoreToken > 0 && hasActiveFile && !isPreviewMode && viewportHeightPx > 0) {
+            delay(80)
+            scrollToDocumentOffset(textFieldValue.selection.end)
+        }
+    }
+
     fun jumpToSearchMatch(index: Int) {
         val match = documentSearchMatches.getOrNull(index) ?: return
         activeSearchMatchIndex = index
@@ -329,7 +337,6 @@ fun EditorScreen(
         editorFocusRequestToken += 1
     }
 
-    // Keep activeSearchMatchIndex aligned when query or document content changes
     LaunchedEffect(isDocumentSearchOpen, documentSearchQuery, documentSearchMatches) {
         if (!isDocumentSearchOpen || documentSearchMatches.isEmpty()) {
             activeSearchMatchIndex = -1
@@ -341,34 +348,30 @@ fun EditorScreen(
 
     fun insertCandidateSymbol(symbol: String) {
         when (symbol) {
-            "{Ruby|}" -> onToolbarAction(QuickToolbarAction.InsertDenshoRuby)
-            "^縱中橫^" -> onToolbarAction(QuickToolbarAction.InsertPair("^", "^"))
-            "**粗體**" -> onToolbarAction(QuickToolbarAction.InsertPair("**", "**"))
-            "*斜體*" -> onToolbarAction(QuickToolbarAction.InsertPair("*", "*"))
             "# H1" -> onToolbarAction(QuickToolbarAction.ToggleLinePrefix("# "))
             "## H2" -> onToolbarAction(QuickToolbarAction.ToggleLinePrefix("## "))
             "### H3" -> onToolbarAction(QuickToolbarAction.ToggleLinePrefix("### "))
-            "===換頁" -> onToolbarAction(QuickToolbarAction.InsertDenshoPageBreak)
-            "[^n]注釋" -> onToolbarAction(QuickToolbarAction.InsertDenshoFootnote)
-            "> 引用" -> onToolbarAction(QuickToolbarAction.ToggleLinePrefix("> "))
-            "- 列表" -> onToolbarAction(QuickToolbarAction.ToggleLinePrefix("- "))
-            "1. 編號" -> onToolbarAction(QuickToolbarAction.ToggleLinePrefix("1. "))
-            "![圖]()" -> onToolbarAction(QuickToolbarAction.InsertDenshoImage)
-            "[連結]()" -> onToolbarAction(QuickToolbarAction.InsertDenshoLink)
-            "[%頁碼]" -> onToolbarAction(QuickToolbarAction.InsertDenshoPageNumber(visible = false))
-            "[%%顯頁]" -> onToolbarAction(QuickToolbarAction.InsertDenshoPageNumber(visible = true))
-            "`程式`" -> onToolbarAction(QuickToolbarAction.InsertPair("`", "`"))
-            "表格" -> onToolbarAction(QuickToolbarAction.InsertDenshoTable)
-            "「」" -> onToolbarAction(QuickToolbarAction.InsertPair("「", "」"))
-            "『』" -> onToolbarAction(QuickToolbarAction.InsertPair("『", "』"))
-            "《》" -> onToolbarAction(QuickToolbarAction.InsertPair("《", "》"))
-            "（）" -> onToolbarAction(QuickToolbarAction.InsertPair("（", "）"))
-            "【】" -> onToolbarAction(QuickToolbarAction.InsertPair("【", "】"))
+            "**B**", "**粗體**" -> onToolbarAction(QuickToolbarAction.InsertPair("**", "**"))
+            "*I*", "*斜體*" -> onToolbarAction(QuickToolbarAction.InsertPair("*", "*"))
+            "~~S~~" -> onToolbarAction(QuickToolbarAction.InsertPair("~~", "~~"))
+            "`Code`", "`程式`" -> onToolbarAction(QuickToolbarAction.InsertPair("`", "`"))
+            "> Quote", "> 引用" -> onToolbarAction(QuickToolbarAction.ToggleLinePrefix("> "))
+            "- List", "- 列表" -> onToolbarAction(QuickToolbarAction.ToggleLinePrefix("- "))
+            "1. List", "1. 編號" -> onToolbarAction(QuickToolbarAction.ToggleLinePrefix("1. "))
+            "- [ ]" -> onToolbarAction(QuickToolbarAction.ToggleLinePrefix("- [ ] "))
+            "[Link]()", "[連結]()" -> onToolbarAction(QuickToolbarAction.InsertDenshoLink)
+            "![Img]()", "![圖]()" -> onToolbarAction(QuickToolbarAction.InsertDenshoImage)
+            "---" -> onToolbarAction(QuickToolbarAction.InsertText("\n\n---\n\n"))
+            "Table", "表格" -> onToolbarAction(QuickToolbarAction.InsertDenshoTable)
+            "[^n]", "[^n]注釋" -> onToolbarAction(QuickToolbarAction.InsertDenshoFootnote)
+            "{Ruby|}" -> onToolbarAction(QuickToolbarAction.InsertDenshoRuby)
+            "===", "===換頁" -> onToolbarAction(QuickToolbarAction.InsertDenshoPageBreak)
             else -> onToolbarAction(QuickToolbarAction.InsertText(symbol))
         }
     }
 
-    val pomeraCommands = remember(
+    val keyboardCommands = remember(
+        strings,
         editorSettings.focusModeEnabled,
         isSplitScreenOpen,
         isPreviewMode,
@@ -378,21 +381,21 @@ fun EditorScreen(
         listOf(
             PomeraCommandItem(
                 id = "focus",
-                title = if (editorSettings.focusModeEnabled) "退出專注模式（Pomera 專用機）" else "開啟專注模式（Pomera 專用機）",
+                title = if (editorSettings.focusModeEnabled) strings.cmdFocusOff else strings.cmdFocusOn,
                 shortcutHint = "Alt+F / Ctrl+Shift+F",
-                keywords = "focus pomera 專注 專用機",
+                keywords = "focus 專注 集中 집중",
                 onExecute = onToggleFocusMode
             ),
             PomeraCommandItem(
                 id = "split",
-                title = if (isSplitScreenOpen) "關閉雙畫面分割" else "開啟雙畫面分割（人物設定／大綱）",
+                title = if (isSplitScreenOpen) strings.cmdSplitOff else strings.cmdSplitOn,
                 shortcutHint = "Ctrl+\\ / Alt+V",
                 keywords = "split dual character lore 分割 人物 大綱 設定",
                 onExecute = onToggleSplitScreen
             ),
             PomeraCommandItem(
                 id = "switch_split_focus",
-                title = "切換主稿與分割畫面游標焦點",
+                title = strings.cmdSwitchPaneFocus,
                 shortcutHint = "Alt+W / Ctrl+Shift+\\",
                 keywords = "focus pane switch 焦點 切換",
                 onExecute = {
@@ -404,86 +407,86 @@ fun EditorScreen(
             ),
             PomeraCommandItem(
                 id = "quick_file",
-                title = "快速切換章節／設定檔",
+                title = strings.cmdQuickFile,
                 shortcutHint = "Ctrl+P / Alt+O",
                 keywords = "open file chapter switch 章節 檔案",
                 onExecute = { showQuickFileSwitcher = true }
             ),
             PomeraCommandItem(
                 id = "lore_transfer",
-                title = "匯入／匯出設定集與全書 AI 整理包",
+                title = strings.cmdLoreTransfer,
                 shortcutHint = "Ctrl+Shift+E",
                 keywords = "export import json md ai 匯入 匯出 整理",
                 onExecute = { showLoreTransferDialog = true }
             ),
             PomeraCommandItem(
                 id = "daily_stats",
-                title = "今日字數統計與目標設定",
+                title = strings.cmdDailyStats,
                 shortcutHint = "Ctrl+Shift+W",
                 keywords = "stats word count goal today 字數 今日 目標",
                 onExecute = { showDailyStatsDialog = true }
             ),
             PomeraCommandItem(
                 id = "search",
-                title = "搜尋目前文件內容",
+                title = strings.cmdSearchDoc,
                 shortcutHint = "Ctrl+F",
                 keywords = "find search 搜尋 尋找",
                 onExecute = { if (hasActiveFile) openDocumentSearch() }
             ),
             PomeraCommandItem(
-                id = "densho_md",
-                title = "開啟電電轉換器 Markdown 選字面板",
+                id = "markdown_picker",
+                title = strings.cmdMarkdownPicker,
                 shortcutHint = "Ctrl+/",
-                keywords = "markdown ruby densho 電電 注音 符號",
+                keywords = "markdown format heading bold italic",
                 onExecute = {
-                    candidateState = CandidatePaginationState(CandidatePaginationState.DENSHO_MARKDOWN_AND_SYMBOLS)
+                    candidateState = CandidatePaginationState(CandidatePaginationState.MARKDOWN_FORMAT_ITEMS)
                 }
             ),
             PomeraCommandItem(
                 id = "new_chapter",
-                title = "建立新章節 (.md)",
+                title = strings.cmdNewChapter,
                 shortcutHint = "Ctrl+N",
                 keywords = "new create chapter 新增 章節",
                 onExecute = { showCreateChapterDialog = true }
             ),
             PomeraCommandItem(
                 id = "drawer",
-                title = "開啟章節目錄側欄",
+                title = strings.cmdOpenDrawer,
                 shortcutHint = "Ctrl+B",
                 keywords = "drawer tree library 書庫 目錄",
                 onExecute = onOpenDrawer
             ),
             PomeraCommandItem(
                 id = "sync",
-                title = "立即 WebDAV 雲端同步",
+                title = strings.cmdSyncNow,
                 shortcutHint = "Ctrl+S",
-                keywords = "sync webdav save 同步 雲端",
+                keywords = "sync cloud webdav drive github dropbox onedrive 同步 雲端",
                 onExecute = onTriggerSync
             ),
             PomeraCommandItem(
                 id = "preview",
-                title = if (isPreviewMode) "返回編輯模式" else "切換 Markdown 預覽",
+                title = if (isPreviewMode) strings.cmdPreviewOff else strings.cmdPreviewOn,
                 shortcutHint = "Ctrl+Shift+P",
                 keywords = "preview markdown 預覽",
                 onExecute = onTogglePreview
             ),
             PomeraCommandItem(
                 id = "ai",
-                title = "開啟內建 AI 寫作助手",
+                title = strings.cmdAiAssistant,
                 shortcutHint = "Ctrl+J",
                 keywords = "ai assistant gemini 助手",
                 onExecute = onOpenAiAssistant
             ),
             PomeraCommandItem(
                 id = "fullscreen",
-                title = if (isFullscreen) "退出全屏模式" else "進入全屏模式",
+                title = if (isFullscreen) strings.cmdFullscreenOff else strings.cmdFullscreenOn,
                 shortcutHint = "F11",
                 keywords = "fullscreen 全屏",
                 onExecute = onToggleFullscreen
             ),
             PomeraCommandItem(
                 id = "settings",
-                title = "開啟應用程式設定",
+                title = strings.cmdSettings,
                 shortcutHint = "Ctrl+,",
                 keywords = "settings preferences 設定",
                 onExecute = onOpenSettings
@@ -501,7 +504,7 @@ fun EditorScreen(
             .then(if (isImmersiveChromeHidden) Modifier else Modifier.statusBarsPadding())
             .imePadding()
     ) {
-        // Normal Top Bar (collapses completely in Fullscreen OR Pomera Dedicated Focus Mode)
+        // Ultra-minimal Top Bar integrated into normal mode (collapses only in manual Fullscreen)
         AnimatedVisibility(
             visible = !isImmersiveChromeHidden,
             enter = slideInVertically { -it } + fadeIn(),
@@ -511,19 +514,19 @@ fun EditorScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
+                        .height(48.dp)
                         .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
                         onClick = onOpenDrawer,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Menu,
-                            contentDescription = "章節目錄",
+                            contentDescription = strings.chapterTreeTooltip,
                             tint = palette.inkPrimary,
-                            modifier = Modifier.size(21.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
@@ -536,28 +539,23 @@ fun EditorScreen(
                         Text(
                             text = if (hasActiveFile) chapterTitle.removeSuffix(".md") else "TypeHush",
                             color = palette.inkPrimary,
-                            fontSize = 15.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = statusMessage ?: if (hasActiveFile) {
-                                val hwPrefix = if (isHardwareKeyboardConnected) "⌨ " else ""
-                                val focusTag = if (editorSettings.focusModeEnabled) " · 專注" else ""
-                                val dndTag = if (isDoNotDisturbActive) " · 勿擾" else ""
-                                "$hwPrefix${stats.novelWordCount} 字 · 今日 +$todayWordDisplay$focusTag$dndTag"
-                            } else {
-                                "空白工作區 · 今日 +$todayWordDisplay 字"
-                            },
-                            color = palette.inkSecondary,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (statusMessage != null) {
+                            Text(
+                                text = statusMessage,
+                                color = palette.accent,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
-                    // WebDAV sync status trigger
+                    // Cloud sync status trigger
                     IconButton(
                         onClick = onTriggerSync,
                         modifier = Modifier.size(34.dp)
@@ -570,45 +568,45 @@ fun EditorScreen(
                             )
                             TopSyncIndicator.CONFLICT -> Icon(
                                 imageVector = Icons.Rounded.WarningAmber,
-                                contentDescription = "同步衝突",
+                                contentDescription = strings.syncNowTooltip,
                                 tint = palette.accent,
                                 modifier = Modifier.size(19.dp)
                             )
                             TopSyncIndicator.SYNCED -> Icon(
                                 imageVector = Icons.Rounded.CloudDone,
-                                contentDescription = "已同步",
+                                contentDescription = strings.syncNowTooltip,
                                 tint = palette.inkSecondary,
                                 modifier = Modifier.size(19.dp)
                             )
                             TopSyncIndicator.UNSAVED -> Icon(
                                 imageVector = Icons.Rounded.CloudSync,
-                                contentDescription = "待同步",
+                                contentDescription = strings.syncNowTooltip,
                                 tint = palette.accent,
                                 modifier = Modifier.size(19.dp)
                             )
                             TopSyncIndicator.DISABLED -> Icon(
                                 imageVector = Icons.Rounded.CloudOff,
-                                contentDescription = "未啟用 WebDAV",
-                                tint = palette.inkSecondary.copy(alpha = 0.5f),
+                                contentDescription = strings.syncNowTooltip,
+                                tint = palette.inkSecondary.copy(alpha = 0.45f),
                                 modifier = Modifier.size(19.dp)
                             )
                         }
                     }
 
-                    // Pomera Split-Screen Reference / Lore Pane toggle
+                    // Split-Screen toggle
                     IconButton(
                         onClick = onToggleSplitScreen,
                         modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ViewSidebar,
-                            contentDescription = if (isSplitScreenOpen) "關閉分割畫面" else "開啟雙畫面分割（設定集）",
+                            contentDescription = strings.toggleSplitTooltip,
                             tint = if (isSplitScreenOpen) palette.accent else palette.inkPrimary,
                             modifier = Modifier.size(19.dp)
                         )
                     }
 
-                    // In-document search toggle (searches ONLY the currently open editing document)
+                    // In-document search toggle
                     if (hasActiveFile) {
                         IconButton(
                             onClick = {
@@ -618,14 +616,14 @@ fun EditorScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Search,
-                                contentDescription = "搜尋目前文件",
+                                contentDescription = strings.searchDocTooltip,
                                 tint = if (isDocumentSearchOpen) palette.accent else palette.inkPrimary,
                                 modifier = Modifier.size(19.dp)
                             )
                         }
                     }
 
-                    // Focus Mode toggle (Pomera Dedicated Machine Mode + 3-line tilt-shift Gaussian blur)
+                    // Focus Mode toggle (locks active line to center + blurs outer text)
                     if (hasActiveFile && !isPreviewMode) {
                         IconButton(
                             onClick = onToggleFocusMode,
@@ -633,7 +631,7 @@ fun EditorScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.CenterFocusStrong,
-                                contentDescription = if (editorSettings.focusModeEnabled) "關閉專注模式" else "開啟專注模式",
+                                contentDescription = strings.toggleFocusTooltip,
                                 tint = if (editorSettings.focusModeEnabled) palette.accent else palette.inkPrimary,
                                 modifier = Modifier.size(19.dp)
                             )
@@ -646,7 +644,7 @@ fun EditorScreen(
                     ) {
                         Icon(
                             imageVector = if (isPreviewMode) Icons.Rounded.Edit else Icons.Rounded.Visibility,
-                            contentDescription = if (isPreviewMode) "返回編輯" else "Markdown 預覽",
+                            contentDescription = strings.togglePreviewTooltip,
                             tint = if (isPreviewMode) palette.accent else palette.inkPrimary,
                             modifier = Modifier.size(19.dp)
                         )
@@ -658,7 +656,7 @@ fun EditorScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = "AI 寫作助手",
+                            contentDescription = strings.aiAssistantTooltip,
                             tint = palette.accent,
                             modifier = Modifier.size(19.dp)
                         )
@@ -670,7 +668,7 @@ fun EditorScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Fullscreen,
-                            contentDescription = "進入全屏模式",
+                            contentDescription = strings.fullscreenTooltip,
                             tint = palette.inkPrimary,
                             modifier = Modifier.size(19.dp)
                         )
@@ -682,7 +680,7 @@ fun EditorScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
-                            contentDescription = "設定",
+                            contentDescription = strings.settings,
                             tint = palette.inkSecondary,
                             modifier = Modifier.size(19.dp)
                         )
@@ -743,14 +741,14 @@ fun EditorScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "空白工作區",
+                            text = strings.emptyWorkspaceTitle,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.inkPrimary
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "目前尚無任何章節或檔案。\n您可以立即建立第一篇小說，或連結 WebDAV 同步指定雲端資料夾。",
+                            text = strings.emptyWorkspaceBody,
                             fontSize = 13.sp,
                             lineHeight = 20.sp,
                             color = palette.inkSecondary,
@@ -767,14 +765,14 @@ fun EditorScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("建立第一章節")
+                            Text(strings.createFirstChapter)
                         }
                         Spacer(modifier = Modifier.height(10.dp))
                         OutlinedButton(
                             onClick = onOpenWebDavSettings,
                             modifier = Modifier.fillMaxWidth(0.76f)
                         ) {
-                            Text("設定 WebDAV 指定資料夾同步")
+                            Text(strings.configureCloudSync)
                         }
                     }
                 } else if (isPreviewMode) {
@@ -880,7 +878,7 @@ fun EditorScreen(
                                         candidateState = if (candidateState.isActive) {
                                             CandidatePaginationState()
                                         } else {
-                                            CandidatePaginationState(CandidatePaginationState.DENSHO_MARKDOWN_AND_SYMBOLS)
+                                            CandidatePaginationState(CandidatePaginationState.MARKDOWN_FORMAT_ITEMS)
                                         }
                                         true
                                     }
@@ -941,7 +939,7 @@ fun EditorScreen(
                                                 candidateState = CandidatePaginationState()
                                                 true
                                             }
-                                            isPomeraDedicatedFocus -> {
+                                            isFocusModeActive -> {
                                                 onToggleFocusMode()
                                                 true
                                             }
@@ -956,6 +954,7 @@ fun EditorScreen(
                                     is EditorHardwareShortcut.SelectInputLanguage -> false
                                 }
                             },
+                            placeholderText = strings.editorPlaceholder,
                             onEditTextReady = { editTextRef = it },
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -974,9 +973,9 @@ fun EditorScreen(
                     }
                 }
 
-                // Ultra-minimal floating control pill shown ONLY in manual Fullscreen (not Pomera Dedicated Focus)
+                // Ultra-minimal floating control pill shown ONLY in Fullscreen Mode
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = isFullscreen && !isPomeraDedicatedFocus,
+                    visible = isFullscreen,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier
@@ -995,7 +994,7 @@ fun EditorScreen(
                         ) {
                             if (editorSettings.showWordCountInFullscreen) {
                                 Text(
-                                    text = "${stats.novelWordCount} 字 · 今日+$todayWordDisplay",
+                                    text = "${stats.novelWordCount} · ${strings.todayLabel}+$todayWordDisplay",
                                     color = palette.inkSecondary,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium,
@@ -1013,7 +1012,7 @@ fun EditorScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.ViewSidebar,
-                                    contentDescription = "雙畫面分割",
+                                    contentDescription = strings.toggleSplitTooltip,
                                     tint = if (isSplitScreenOpen) palette.accent else palette.inkPrimary,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -1029,7 +1028,7 @@ fun EditorScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Search,
-                                        contentDescription = "搜尋目前文件",
+                                        contentDescription = strings.searchDocTooltip,
                                         tint = if (isDocumentSearchOpen) palette.accent else palette.inkPrimary,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -1044,7 +1043,7 @@ fun EditorScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.CenterFocusStrong,
-                                        contentDescription = "專注模式",
+                                        contentDescription = strings.toggleFocusTooltip,
                                         tint = if (editorSettings.focusModeEnabled) palette.accent else palette.inkPrimary,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -1058,7 +1057,7 @@ fun EditorScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = "AI 助手",
+                                    contentDescription = strings.aiAssistantTooltip,
                                     tint = palette.accent,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -1071,7 +1070,7 @@ fun EditorScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.FullscreenExit,
-                                    contentDescription = "退出全屏",
+                                    contentDescription = strings.exitFullscreenTooltip,
                                     tint = palette.inkPrimary,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -1155,7 +1154,7 @@ fun EditorScreen(
             }
         }
 
-        // Bottom Bars: Candidate Bar -> Pomera Dedicated Status Bar -> Bluetooth Status / Quick Toolbar
+        // Unified minimal bottom bar integrated into normal mode & Focus Mode alike
         if (hasActiveFile && !isPreviewMode && candidateState.isActive) {
             HardwareCandidateBar(
                 state = candidateState,
@@ -1168,10 +1167,12 @@ fun EditorScreen(
                 onClose = { candidateState = CandidatePaginationState() },
                 modifier = Modifier.then(if (isImmersiveChromeHidden) Modifier else Modifier.navigationBarsPadding())
             )
-        } else if (isPomeraDedicatedFocus) {
-            // In Pomera Dedicated Focus Mode, show QuickWritingToolbar above status strip only when
-            // touchscreen typing (not suppressing virtual keyboard) or explicitly requested
-            if (!shouldSuppressVirtualKeyboard || forceShowToolbarWithHwKeyboard) {
+        } else if (hasActiveFile && !isPreviewMode) {
+            val showSystemImeWarning = shouldSuppressVirtualKeyboard &&
+                (systemImeStatus.showVirtualKeyboardWithHardKeyboard || sawFullVirtualKeyboardWithHardware)
+            val showQuickMarkdownBar = !shouldSuppressVirtualKeyboard || forceShowToolbarWithHwKeyboard
+
+            if (showQuickMarkdownBar) {
                 QuickWritingToolbar(
                     canUndo = canUndo,
                     canRedo = canRedo,
@@ -1188,147 +1189,31 @@ fun EditorScreen(
                     }
                 )
             }
+
             PomeraDedicatedStatusBar(
                 chapterTitle = chapterTitle,
                 chapterWordCount = stats.novelWordCount,
                 dailySummary = dailyWritingSummary,
                 cursorLine = cursorLine,
                 cursorCol = cursorCol,
+                isFocusModeActive = isFocusModeActive,
                 isSplitScreenOpen = isSplitScreenOpen,
                 isDoNotDisturbActive = isDoNotDisturbActive,
                 isHardwareKeyboardConnected = isHardwareKeyboardConnected,
+                showSoftKeyboardWarning = showSystemImeWarning,
                 onOpenDailyStats = { showDailyStatsDialog = true },
                 onToggleSplitScreen = onToggleSplitScreen,
+                onToggleFocusMode = onToggleFocusMode,
                 onOpenCommandPalette = { showCommandPalette = true },
-                onOpenSymbolPicker = {
-                    candidateState = CandidatePaginationState(CandidatePaginationState.DENSHO_MARKDOWN_AND_SYMBOLS)
+                onOpenMarkdownPicker = {
+                    candidateState = CandidatePaginationState(CandidatePaginationState.MARKDOWN_FORMAT_ITEMS)
                 },
-                onExitFocusMode = onToggleFocusMode
-            )
-        } else if (hasActiveFile && !isPreviewMode && shouldSuppressVirtualKeyboard && !forceShowToolbarWithHwKeyboard) {
-            // Compact Bluetooth keyboard status bar — delegates language switching & candidate selection natively to Gboard
-            val showSystemImeWarning = systemImeStatus.showVirtualKeyboardWithHardKeyboard ||
-                sawFullVirtualKeyboardWithHardware
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(palette.toolbarBackground)
-                    .then(if (isImmersiveChromeHidden) Modifier else Modifier.navigationBarsPadding())
-            ) {
-                HorizontalDivider(color = palette.divider, thickness = 0.6.dp)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Keyboard,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = if (isComposingCjk) {
-                                "選字中 · ${systemImeStatus.activeImeLabel}"
-                            } else {
-                                "今日+$todayWordDisplay/${dailyWritingSummary.dailyGoal} · Ctrl+K指令"
-                            },
-                            color = palette.inkSecondary,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable { showDailyStatsDialog = true }
-                        )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (showSystemImeWarning) {
-                            Text(
-                                text = "關螢幕鍵盤",
-                                color = palette.accent,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(palette.accentSoft)
-                                    .clickable(onClick = onOpenPhysicalKeyboardSettings)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                        Text(
-                            text = "MENU",
-                            color = palette.accent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { showCommandPalette = true }
-                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
-                        Text(
-                            text = "輸入法",
-                            color = palette.inkSecondary,
-                            fontSize = 11.sp,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable(onClick = onOpenSystemImePicker)
-                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
-                        Text(
-                            text = "電電MD",
-                            color = palette.accent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable {
-                                    candidateState = CandidatePaginationState(CandidatePaginationState.DENSHO_MARKDOWN_AND_SYMBOLS)
-                                }
-                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
-                        Text(
-                            text = "快捷欄",
-                            color = palette.inkSecondary,
-                            fontSize = 11.sp,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { forceShowToolbarWithHwKeyboard = true }
-                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-            }
-        } else if (hasActiveFile && !isPreviewMode) {
-            // Quick Writing Toolbar pinned cleanly above keyboard (hidden in Preview mode or empty workspace)
-            QuickWritingToolbar(
-                canUndo = canUndo,
-                canRedo = canRedo,
-                onAction = { action ->
-                    if (action is QuickToolbarAction.HideKeyboard) {
-                        realKeyboardController?.hide()
-                        onRequestHideSoftKeyboard()
-                        if (shouldSuppressVirtualKeyboard) {
-                            forceShowToolbarWithHwKeyboard = false
-                        }
-                    } else {
-                        onToolbarAction(action)
-                    }
+                onToggleQuickToolbar = if (shouldSuppressVirtualKeyboard) {
+                    { forceShowToolbarWithHwKeyboard = !forceShowToolbarWithHwKeyboard }
+                } else {
+                    null
                 },
+                onOpenPhysicalKeyboardSettings = onOpenPhysicalKeyboardSettings,
                 modifier = Modifier.then(if (isImmersiveChromeHidden) Modifier else Modifier.navigationBarsPadding())
             )
         }
@@ -1336,7 +1221,7 @@ fun EditorScreen(
 
     if (showCommandPalette) {
         KeyboardCommandPaletteDialog(
-            commands = pomeraCommands,
+            commands = keyboardCommands,
             onDismiss = {
                 showCommandPalette = false
                 editorFocusRequestToken += 1
@@ -1408,12 +1293,12 @@ fun EditorScreen(
                 showCreateChapterDialog = false
                 editorFocusRequestToken += 1
             },
-            title = { Text("建立新章節 (.md)") },
+            title = { Text(strings.createChapterTitle) },
             text = {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("章節名稱（例：第一章）") },
+                    label = { Text(strings.chapterNameLabel) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1427,7 +1312,7 @@ fun EditorScreen(
                         onCreateFirstChapter(trimmed)
                     }
                 ) {
-                    Text("建立", fontWeight = FontWeight.Bold)
+                    Text(strings.create, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -1437,7 +1322,7 @@ fun EditorScreen(
                         editorFocusRequestToken += 1
                     }
                 ) {
-                    Text("取消")
+                    Text(strings.cancel)
                 }
             }
         )
@@ -1581,7 +1466,7 @@ private fun DocumentSearchBar(
                 Box(modifier = Modifier.weight(1f)) {
                     if (query.isEmpty()) {
                         Text(
-                            text = "搜尋目前文件內容…",
+                            text = LocalAppStrings.current.searchDocPlaceholder,
                             color = palette.inkSecondary.copy(alpha = 0.65f),
                             fontSize = 13.sp,
                             maxLines = 1,

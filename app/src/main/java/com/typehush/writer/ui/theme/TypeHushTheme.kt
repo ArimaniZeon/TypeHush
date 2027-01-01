@@ -10,9 +10,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import com.typehush.writer.R
+import com.typehush.writer.data.model.AppLanguage
 import com.typehush.writer.data.model.EditorFontFamily
 import com.typehush.writer.data.model.ReaderTheme
+import com.typehush.writer.ui.i18n.AppStrings
+import com.typehush.writer.ui.i18n.LocalAppStrings
 
 @Immutable
 data class TypeHushPalette(
@@ -124,10 +130,28 @@ fun ReaderTheme.toPalette(): TypeHushPalette = when (this) {
     ReaderTheme.POMERA_DARK -> pomeraDarkPalette
 }
 
+private val TypewriterComposeFont = FontFamily(
+    Font(R.font.courier_prime_regular, FontWeight.Normal),
+    Font(R.font.courier_prime_bold, FontWeight.Bold)
+)
+
+private val GoogleOpenComposeFont = FontFamily(
+    Font(R.font.roboto_slab_regular, FontWeight.Normal),
+    Font(R.font.roboto_slab_bold, FontWeight.Bold)
+)
+
+private val MacOsDefaultComposeFont = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_bold, FontWeight.Bold)
+)
+
 fun EditorFontFamily.toComposeFontFamily(): FontFamily = when (this) {
     EditorFontFamily.SERIF -> FontFamily.Serif
     EditorFontFamily.SANS_SERIF -> FontFamily.SansSerif
     EditorFontFamily.MONOSPACE -> FontFamily.Monospace
+    EditorFontFamily.TYPEWRITER -> TypewriterComposeFont
+    EditorFontFamily.GOOGLE_OPEN -> GoogleOpenComposeFont
+    EditorFontFamily.MACOS_SYSTEM -> MacOsDefaultComposeFont
 }
 
 private fun TypeHushPalette.toMaterialColorScheme(): ColorScheme {
@@ -167,10 +191,15 @@ private fun TypeHushPalette.toMaterialColorScheme(): ColorScheme {
 @Composable
 fun TypeHushTheme(
     readerTheme: ReaderTheme,
+    appLanguage: AppLanguage = AppLanguage.SYSTEM,
     content: @Composable () -> Unit
 ) {
     val palette = readerTheme.toPalette()
-    CompositionLocalProvider(LocalTypeHushPalette provides palette) {
+    val strings = AppStrings.forLanguage(appLanguage)
+    CompositionLocalProvider(
+        LocalTypeHushPalette provides palette,
+        LocalAppStrings provides strings
+    ) {
         MaterialTheme(
             colorScheme = palette.toMaterialColorScheme(),
             typography = Typography(),

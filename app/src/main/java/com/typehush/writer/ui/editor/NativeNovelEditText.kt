@@ -468,7 +468,7 @@ class NovelEditText(context: Context) : EditText(context) {
 
         if (appliedFontFamily != settings.fontFamily) {
             appliedFontFamily = settings.fontFamily
-            typeface = settings.fontFamily.toAndroidTypeface()
+            typeface = settings.fontFamily.toAndroidTypeface(context)
         }
         if (appliedFontSizeSp != settings.fontSizeSp) {
             appliedFontSizeSp = settings.fontSizeSp
@@ -544,6 +544,7 @@ fun NativeNovelEditor(
     onLineMetricsChanged: (EditorLineMetrics) -> Unit,
     onSymbolCandidateKeyAction: (CjkCandidateKeyAction) -> Boolean,
     onHardwareShortcut: (EditorHardwareShortcut) -> Boolean,
+    placeholderText: String = "Start writing here...",
     onEditTextReady: (NovelEditText) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -619,6 +620,9 @@ fun NativeNovelEditor(
             view.suppressAutoBringIntoView = isFocusModeActive
             view.focusModeEnabled = isFocusModeActive
             view.focusSpotlightColorArgb = focusSpotlightArgb
+            if (view.hint?.toString() != placeholderText) {
+                view.hint = placeholderText
+            }
             view.applyThemeAndTypography(
                 palette = palette,
                 settings = editorSettings,
@@ -635,9 +639,18 @@ fun NativeNovelEditor(
     )
 }
 
-internal fun EditorFontFamily.toAndroidTypeface(): Typeface = when (this) {
+internal fun EditorFontFamily.toAndroidTypeface(context: Context): Typeface = when (this) {
     EditorFontFamily.SERIF -> Typeface.SERIF
     EditorFontFamily.SANS_SERIF -> Typeface.SANS_SERIF
     EditorFontFamily.MONOSPACE -> Typeface.MONOSPACE
+    EditorFontFamily.TYPEWRITER -> runCatching {
+        androidx.core.content.res.ResourcesCompat.getFont(context, com.typehush.writer.R.font.courier_prime_regular)
+    }.getOrNull() ?: Typeface.MONOSPACE
+    EditorFontFamily.GOOGLE_OPEN -> runCatching {
+        androidx.core.content.res.ResourcesCompat.getFont(context, com.typehush.writer.R.font.roboto_slab_regular)
+    }.getOrNull() ?: Typeface.SERIF
+    EditorFontFamily.MACOS_SYSTEM -> runCatching {
+        androidx.core.content.res.ResourcesCompat.getFont(context, com.typehush.writer.R.font.inter_regular)
+    }.getOrNull() ?: Typeface.SANS_SERIF
 }
 

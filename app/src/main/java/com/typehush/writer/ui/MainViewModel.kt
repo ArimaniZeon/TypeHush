@@ -7,12 +7,16 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.typehush.writer.BuildConfig
 import com.typehush.writer.data.ai.AiService
+import com.typehush.writer.data.cloud.UnifiedCloudSyncEngine
 import com.typehush.writer.data.model.AiContextMode
 import com.typehush.writer.data.model.AiProfile
+import com.typehush.writer.data.model.AppLanguage
 import com.typehush.writer.data.model.AppSettings
 import com.typehush.writer.data.model.AppUpdateInfo
 import com.typehush.writer.data.model.ChatMessage
 import com.typehush.writer.data.model.ChatRole
+import com.typehush.writer.data.model.CloudSyncConfig
+import com.typehush.writer.data.model.CloudSyncProviderType
 import com.typehush.writer.data.model.ConflictResolution
 import com.typehush.writer.data.model.EditorSettings
 import com.typehush.writer.data.model.LibrarySearchResult
@@ -29,7 +33,6 @@ import com.typehush.writer.data.update.ApkInstallLaunchResult
 import com.typehush.writer.data.update.ApkInstaller
 import com.typehush.writer.data.update.GitHubUpdateService
 import com.typehush.writer.data.webdav.WebDavClient
-import com.typehush.writer.data.webdav.WebDavSyncEngine
 import com.typehush.writer.domain.DailyWordCountTracker
 import com.typehush.writer.domain.DailyWritingSummary
 import com.typehush.writer.domain.LoreBundleEntry
@@ -65,6 +68,7 @@ data class MainUiState(
     val tree: List<NovelNode> = emptyList(),
     val activeFilePath: String? = null,
     val textFieldValue: TextFieldValue = TextFieldValue(""),
+    val cursorRestoreToken: Int = 0,
     val stats: NovelTextStats = TextStatistics.compute(""),
     val isFullscreen: Boolean = false,
     val isPreviewMode: Boolean = false,
@@ -126,7 +130,7 @@ data class MainUiState(
 
     val topSyncIndicator: TopSyncIndicator
         get() = when {
-            !settings.webDav.enabled -> TopSyncIndicator.DISABLED
+            !settings.effectiveCloudSync.enabled -> TopSyncIndicator.DISABLED
             isSyncing -> TopSyncIndicator.SYNCING
             conflicts.isNotEmpty() -> TopSyncIndicator.CONFLICT
             hasUnsavedChanges || splitPaneHasUnsavedChanges || pendingCloudUploadCount > 0 -> TopSyncIndicator.UNSAVED
@@ -163,7 +167,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsRepo = SettingsRepository(application)
     private val localRepo = LocalNovelRepository(File(application.filesDir, "novels"))
     private val webDavClient = WebDavClient()
-    private val syncEngine = WebDavSyncEngine(localRepo, webDavClient)
+    private val cloudSyncEngine = UnifiedCloudSyncEngine(localRepo, webDavClient)
     private val aiService = AiService()
     private val updateService = GitHubUpdateService()
     private val otaCacheDir = File(application.cacheDir, "ota_updates")
@@ -175,6 +179,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var autoSaveJob: Job? = null
     private var splitAutoSaveJob: Job? = null
     private var dailyStatsPersistJob: Job? = null
+    private var cursorPersistJob: Job? = null
     private var autoSyncJob: Job? = null
     private var periodicSyncJob: Job? = null
     private var activePeriodicScheduleKey: String? = null
@@ -188,6 +193,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var foregroundCheckJob: Job? = null
     private var lastForegroundCheckAtMillis: Long = 0L
     private var activeBrowserConfig: WebDavConfig? = null
+    private var activeBrowserCloudConfig: CloudSyncConfig? = null
 
     private val timeFormatter = SimpleDateFormat("HH:mm", Locale.getDefault())
     private val exportStampFormatter = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
@@ -196,7 +202,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepo.settingsFlow.collect { loaded ->
                 _uiState.update { it.copy(settings = loaded) }
-                reconcileWebDavSyncScheduler(loaded.webDav)
+                reconcileCloudSyncScheduler(loaded.effectiveCloudSync, loaded.webDav)
             }
         }
         viewModelScope.launch {
@@ -212,18 +218,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             !lastPath.isNullOrBlank() && localRepo.fileExists(lastPath) -> lastPath
             else -> localRepo.listAllMarkdownFiles().firstOrNull()?.relativePath
         }
-        _uiState.update { it.copy(tree = tree) }
+        _uiState.update { it.copy(settings = settings, tree = tree) }
         if (targetPath != null) {
             openFile(targetPath)
         }
-        reconcileWebDavSyncScheduler(settings.webDav)
+        val cloud = settings.effectiveCloudSync
+        reconcileCloudSyncScheduler(cloud, settings.webDav)
 
-        if (syncEngine.validateSyncScope(settings.webDav) == null) {
-            if (settings.webDav.allowsAutomaticStartupSync) {
+        if (cloudSyncEngine.validateSyncScope(cloud, settings.webDav) == null) {
+            if (cloud.allowsAutomaticStartupSync) {
                 syncAllWebDav(silent = true, preferLocalOnConflict = false)
             } else if (targetPath != null) {
-                // In MANUAL_ONLY / INTERVAL modes, never interrupt mid-writing — only check
-                // the active file on app startup or foreground resume to surface genuine cloud diffs.
                 checkActiveFileCloudDiffOnForeground(force = true, explicitPath = targetPath)
             }
         }
@@ -232,11 +237,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * Called ONLY when the user returns to TypeHush from background/another app.
-     * Performs a lightweight single-file check on the currently open chapter so genuine
-     * cloud changes from another device are surfaced with highlighted diff before writing.
-     */
     fun onAppForegrounded() {
         checkActiveFileCloudDiffOnForeground(force = false)
     }
@@ -246,9 +246,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         explicitPath: String? = null
     ) {
         val state = _uiState.value
-        val config = state.settings.webDav
+        val cloud = state.settings.effectiveCloudSync
+        val webDav = state.settings.webDav
         val targetPath = explicitPath ?: state.activeFilePath ?: return
-        if (syncEngine.validateSyncScope(config) != null) return
+        if (cloudSyncEngine.validateSyncScope(cloud, webDav) != null) return
         if (state.isSyncing || state.showSettings || state.conflicts.isNotEmpty()) return
 
         val now = System.currentTimeMillis()
@@ -258,7 +259,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         foregroundCheckJob?.cancel()
         foregroundCheckJob = viewModelScope.launch {
             flushSaveNow()
-            val result = syncEngine.checkActiveFileCloudDiff(config, targetPath)
+            val result = cloudSyncEngine.checkActiveFileCloudDiff(cloud, webDav, targetPath)
             result.onSuccess { conflict ->
                 if (conflict != null) {
                     _uiState.update { cur ->
@@ -274,75 +275,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openFile(relativePath: String, selectionStart: Int? = null, selectionEnd: Int? = null) {
         viewModelScope.launch {
             flushSaveNow()
+            // Persist previous document's exact cursor offset before switching away
+            val prevState = _uiState.value
+            val prevPath = prevState.activeFilePath
+            var cursorMap = prevState.settings.fileCursorPositions
+            if (prevPath != null && prevPath != relativePath) {
+                val prevCursor = prevState.textFieldValue.selection.end.coerceIn(0, prevState.textFieldValue.text.length)
+                cursorMap = updateCursorPositionMap(cursorMap, prevPath, prevCursor)
+            }
+
             val content = localRepo.readFile(relativePath)
-            val safeStart = selectionStart?.coerceIn(0, content.length) ?: content.length
+            val restoredOffset = cursorMap[relativePath]?.coerceIn(0, content.length) ?: 0
+            val safeStart = selectionStart?.coerceIn(0, content.length) ?: restoredOffset
             val safeEnd = selectionEnd?.coerceIn(safeStart, content.length) ?: safeStart
+
             undoRedoManager.reset(content, safeEnd)
             _uiState.update {
                 it.copy(
                     activeFilePath = relativePath,
                     textFieldValue = TextFieldValue(text = content, selection = TextRange(safeStart, safeEnd)),
+                    cursorRestoreToken = it.cursorRestoreToken + 1,
                     stats = TextStatistics.compute(content),
                     canUndo = undoRedoManager.canUndo,
                     canRedo = undoRedoManager.canRedo,
                     hasUnsavedChanges = false,
-                    isPreviewMode = if (selectionStart != null) false else it.isPreviewMode
+                    isPreviewMode = if (selectionStart != null) false else it.isPreviewMode,
+                    settings = it.settings.copy(
+                        lastOpenedFilePath = relativePath,
+                        fileCursorPositions = cursorMap
+                    )
                 )
             }
-            settingsRepo.updateSettings { it.copy(lastOpenedFilePath = relativePath) }
+            settingsRepo.updateSettings {
+                it.copy(
+                    lastOpenedFilePath = relativePath,
+                    fileCursorPositions = cursorMap
+                )
+            }
         }
     }
 
     fun onEditorValueChange(incoming: TextFieldValue) {
         val currentState = _uiState.value
         val previous = currentState.textFieldValue
-        var finalValue = incoming
-
-        // Smooth auto-indent when user presses Enter (only if no active IME composition)
-        if (
-            currentState.settings.editor.autoIndentOnNewLine &&
-            incoming.composition == null &&
-            incoming.selection.collapsed &&
-            incoming.text.length == previous.text.length + 1
-        ) {
-            val insertedIndex = incoming.selection.start - 1
-            if (insertedIndex in incoming.text.indices && incoming.text[insertedIndex] == '\n') {
-                val prevLineStart = previous.text.lastIndexOf('\n', (insertedIndex - 1).coerceAtLeast(0))
-                    .let { if (it == -1) 0 else it + 1 }
-                val prevLine = previous.text.substring(prevLineStart, insertedIndex.coerceAtMost(previous.text.length))
-                val isMarkdownStructural = prevLine.trimStart().let {
-                    it.startsWith("#") || it.startsWith("-") || it.startsWith("*") || it.startsWith(">")
-                }
-                if (!isMarkdownStructural && prevLine.isNotBlank()) {
-                    val indent = MarkdownFormatter.FULL_WIDTH_INDENT
-                    val newText = incoming.text.substring(0, insertedIndex + 1) +
-                        indent +
-                        incoming.text.substring(insertedIndex + 1)
-                    val newCursor = insertedIndex + 1 + indent.length
-                    finalValue = incoming.copy(
-                        text = newText,
-                        selection = TextRange(newCursor)
-                    )
-                }
-            }
-        }
-
-        val textChanged = finalValue.text != previous.text
-        val newStats = if (textChanged) TextStatistics.compute(finalValue.text) else currentState.stats
+        val textChanged = incoming.text != previous.text
+        val selectionChanged = incoming.selection != previous.selection
+        val newStats = if (textChanged) TextStatistics.compute(incoming.text) else currentState.stats
         val wordDelta = if (textChanged) newStats.novelWordCount - currentState.stats.novelWordCount else 0
         val sameSplitFile = textChanged &&
             currentState.isSplitScreenOpen &&
             currentState.activeFilePath != null &&
             currentState.activeFilePath == currentState.splitPaneFilePath
 
+        val activePath = currentState.activeFilePath
+        val updatedCursorMap = if (activePath != null && (selectionChanged || textChanged)) {
+            updateCursorPositionMap(
+                currentState.settings.fileCursorPositions,
+                activePath,
+                incoming.selection.end.coerceIn(0, incoming.text.length)
+            )
+        } else {
+            currentState.settings.fileCursorPositions
+        }
+
         _uiState.update {
             it.copy(
-                textFieldValue = finalValue,
+                textFieldValue = incoming,
                 stats = newStats,
                 hasUnsavedChanges = it.hasUnsavedChanges || textChanged,
+                settings = if (updatedCursorMap !== it.settings.fileCursorPositions) {
+                    it.settings.copy(fileCursorPositions = updatedCursorMap)
+                } else {
+                    it.settings
+                },
                 splitPaneTextFieldValue = if (sameSplitFile) {
-                    val safePos = it.splitPaneTextFieldValue.selection.end.coerceIn(0, finalValue.text.length)
-                    TextFieldValue(finalValue.text, TextRange(safePos))
+                    val safePos = it.splitPaneTextFieldValue.selection.end.coerceIn(0, incoming.text.length)
+                    TextFieldValue(incoming.text, TextRange(safePos))
                 } else {
                     it.splitPaneTextFieldValue
                 },
@@ -350,10 +358,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
+        if (activePath != null && (selectionChanged || textChanged)) {
+            scheduleCursorPositionPersist()
+        }
+
         if (textChanged) {
             recordWordDelta(wordDelta)
-            scheduleUndoSnapshot(finalValue)
+            scheduleUndoSnapshot(incoming)
             scheduleAutoSaveAndSync()
+        }
+    }
+
+    private fun updateCursorPositionMap(
+        existing: Map<String, Int>,
+        path: String,
+        offset: Int
+    ): Map<String, Int> {
+        if (existing[path] == offset) return existing
+        val next = LinkedHashMap<String, Int>(existing.size + 1)
+        existing.forEach { (k, v) -> if (k != path) next[k] = v }
+        next[path] = offset.coerceAtLeast(0)
+        // Cap stored entries to keep DataStore compact
+        while (next.size > MAX_SAVED_CURSOR_ENTRIES) {
+            val oldest = next.keys.firstOrNull() ?: break
+            next.remove(oldest)
+        }
+        return next
+    }
+
+    private fun scheduleCursorPositionPersist() {
+        cursorPersistJob?.cancel()
+        cursorPersistJob = viewModelScope.launch {
+            delay(800)
+            val snapshot = _uiState.value.settings.fileCursorPositions
+            settingsRepo.updateSettings { it.copy(fileCursorPositions = snapshot) }
         }
     }
 
@@ -677,31 +715,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             flushSaveNow()
         }
 
+        val cloud = _uiState.value.settings.effectiveCloudSync
         val webDav = _uiState.value.settings.webDav
         when {
-            webDav.allowsRealtimeAutoSync && syncEngine.validateSyncScope(webDav) == null -> {
+            cloud.allowsRealtimeAutoSync && cloudSyncEngine.validateSyncScope(cloud, webDav) == null -> {
                 autoSyncJob?.cancel()
                 autoSyncJob = viewModelScope.launch {
                     delay(5000)
                     syncActiveFileToWebDav()
                 }
             }
-            webDav.allowsIntervalAutoSync -> {
+            cloud.allowsIntervalAutoSync -> {
                 autoSyncJob?.cancel()
-                reconcileWebDavSyncScheduler(webDav)
+                reconcileCloudSyncScheduler(cloud, webDav)
             }
             else -> {
-                // MANUAL_ONLY or disabled: never trigger automatic cloud sync
                 autoSyncJob?.cancel()
             }
         }
     }
 
-    private fun reconcileWebDavSyncScheduler(config: WebDavConfig) {
-        if (!config.allowsRealtimeAutoSync) {
+    private fun reconcileCloudSyncScheduler(cloud: CloudSyncConfig, webDav: WebDavConfig) {
+        if (!cloud.allowsRealtimeAutoSync) {
             autoSyncJob?.cancel()
         }
-        if (!config.allowsIntervalAutoSync || syncEngine.validateSyncScope(config) != null) {
+        if (!cloud.allowsIntervalAutoSync || cloudSyncEngine.validateSyncScope(cloud, webDav) != null) {
             periodicSyncJob?.cancel()
             periodicSyncJob = null
             activePeriodicScheduleKey = null
@@ -709,12 +747,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val scheduleKey = listOf(
-            config.enabled,
-            config.effectiveSyncMode.name,
-            config.safeSyncIntervalMinutes,
-            config.serverUrl,
-            config.remoteRootPath,
-            config.syncSpecificFolderOnly
+            cloud.provider.name,
+            cloud.enabled,
+            cloud.syncMode.name,
+            cloud.safeSyncIntervalMinutes,
+            cloud.remoteRootPath,
+            cloud.syncSpecificFolderOnly,
+            webDav.serverUrl,
+            cloud.githubRepository
         ).joinToString("|")
 
         if (periodicSyncJob?.isActive == true && activePeriodicScheduleKey == scheduleKey) {
@@ -725,16 +765,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activePeriodicScheduleKey = scheduleKey
         periodicSyncJob = viewModelScope.launch {
             while (isActive) {
-                delay(config.syncIntervalMillis)
-                val latestConfig = _uiState.value.settings.webDav
-                if (!latestConfig.allowsIntervalAutoSync || syncEngine.validateSyncScope(latestConfig) != null) {
+                delay(cloud.syncIntervalMillis)
+                val latestCloud = _uiState.value.settings.effectiveCloudSync
+                val latestWebDav = _uiState.value.settings.webDav
+                if (!latestCloud.allowsIntervalAutoSync || cloudSyncEngine.validateSyncScope(latestCloud, latestWebDav) != null) {
                     break
                 }
                 flushSaveNow()
                 flushSplitPaneSaveNow()
                 val pendingPaths = localRepo.listPendingUploadPaths()
                 if (pendingPaths.isNotEmpty() && !_uiState.value.isSyncing) {
-                    pushPendingFilesToWebDav(latestConfig, pendingPaths)
+                    pushPendingFilesToWebDav(latestCloud, latestWebDav, pendingPaths)
                 }
             }
         }
@@ -765,9 +806,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Immediately flushes any pending local edits to disk synchronously when the app moves
-     * to the background or exits, guaranteeing zero data loss across restarts even when
-     * cloud auto-sync is disabled or delayed.
+     * Immediately flushes any pending local edits and cursor position memory synchronously
+     * when the app moves to the background or exits.
      */
     fun flushLocalSaveImmediately() {
         autoSaveJob?.cancel()
@@ -787,11 +827,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(splitPaneHasUnsavedChanges = false) }
             }
         }
-        if (dailyStatsPersistJob?.isActive == true) {
+        val needDailyPersist = dailyStatsPersistJob?.isActive == true
+        val needCursorPersist = cursorPersistJob?.isActive == true || path != null
+        if (needDailyPersist || needCursorPersist) {
             dailyStatsPersistJob?.cancel()
-            val snapshot = _uiState.value.settings.dailyWritingHistory
+            cursorPersistJob?.cancel()
+            val latestState = _uiState.value
+            val dailySnapshot = latestState.settings.dailyWritingHistory
+            val cursorSnapshot = if (path != null) {
+                updateCursorPositionMap(
+                    latestState.settings.fileCursorPositions,
+                    path,
+                    latestState.textFieldValue.selection.end.coerceIn(0, latestState.textFieldValue.text.length)
+                )
+            } else {
+                latestState.settings.fileCursorPositions
+            }
             viewModelScope.launch {
-                runCatching { settingsRepo.updateSettings { it.copy(dailyWritingHistory = snapshot) } }
+                runCatching {
+                    settingsRepo.updateSettings {
+                        it.copy(
+                            dailyWritingHistory = dailySnapshot,
+                            fileCursorPositions = cursorSnapshot
+                        )
+                    }
+                }
             }
         }
     }
@@ -1042,9 +1102,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             runCatching {
                 localRepo.deleteNode(relativePath)
+                val cloud = _uiState.value.settings.effectiveCloudSync
                 val webDav = _uiState.value.settings.webDav
-                if (webDav.allowsRealtimeAutoSync && syncEngine.validateSyncScope(webDav) == null) {
-                    runCatching { webDavClient.deleteResource(webDav, relativePath) }
+                if (cloud.allowsRealtimeAutoSync && cloudSyncEngine.validateSyncScope(cloud, webDav) == null) {
+                    runCatching { cloudSyncEngine.deleteRemoteFile(cloud, webDav, relativePath) }
                 }
                 val tree = localRepo.loadTree()
                 val curActive = _uiState.value.activeFilePath
@@ -1053,14 +1114,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val cleanedCollapsed = currentCollapsed.filterNot { path ->
                     path == relativePath || path.startsWith("$relativePath/")
                 }.toSet()
+                val cleanedCursors = _uiState.value.settings.fileCursorPositions.filterKeys { path ->
+                    path != relativePath && !path.startsWith("$relativePath/")
+                }
                 _uiState.update {
                     it.copy(
                         tree = tree,
-                        settings = it.settings.copy(collapsedFolderPaths = cleanedCollapsed)
+                        settings = it.settings.copy(
+                            collapsedFolderPaths = cleanedCollapsed,
+                            fileCursorPositions = cleanedCursors
+                        )
                     )
                 }
-                if (cleanedCollapsed != currentCollapsed) {
-                    settingsRepo.updateSettings { it.copy(collapsedFolderPaths = cleanedCollapsed) }
+                if (cleanedCollapsed != currentCollapsed || cleanedCursors != _uiState.value.settings.fileCursorPositions) {
+                    settingsRepo.updateSettings {
+                        it.copy(
+                            collapsedFolderPaths = cleanedCollapsed,
+                            fileCursorPositions = cleanedCursors
+                        )
+                    }
                 }
                 if (activeWasDeleted) {
                     val nextFile = localRepo.listAllMarkdownFiles().firstOrNull()?.relativePath
@@ -1079,7 +1151,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 refreshActiveLibrarySearch()
             }.onFailure { err ->
-                showTransientStatus(err.message ?: "刪除失敗")
+                showTransientStatus(err.message ?: "Delete failed")
             }
         }
     }
@@ -1088,11 +1160,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         silent: Boolean = false,
         preferLocalOnConflict: Boolean = true
     ) {
-        val config = _uiState.value.settings.webDav
-        val scopeError = syncEngine.validateSyncScope(config)
+        val cloud = _uiState.value.settings.effectiveCloudSync
+        val webDav = _uiState.value.settings.webDav
+        val scopeError = cloudSyncEngine.validateSyncScope(cloud, webDav)
         if (scopeError != null) {
             if (!silent) {
-                if (!config.enabled || config.serverUrl.isBlank()) {
+                if (!cloud.enabled) {
                     openSettings(initialTab = 1)
                 } else {
                     showTransientStatus(scopeError)
@@ -1105,21 +1178,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (_uiState.value.isSyncing) return@launch
             flushSaveNow()
             _uiState.update { it.copy(isSyncing = true) }
-            val summary = syncEngine.syncAll(
-                config = config,
+            val summary = cloudSyncEngine.syncAll(
+                cloud = cloud,
+                webDav = webDav,
                 preferLocalOnConflict = preferLocalOnConflict
             )
             val tree = localRepo.loadTree()
 
-            // Reload active file if updated from remote, or open first synced file if workspace was empty
             val activePath = _uiState.value.activeFilePath
             if (activePath != null && summary.downloadedCount > 0 && summary.conflicts.none { it.relativePath == activePath }) {
                 val diskContent = localRepo.readFile(activePath)
                 if (diskContent != _uiState.value.textFieldValue.text) {
-                    undoRedoManager.reset(diskContent, diskContent.length)
+                    val preservedPos = _uiState.value.textFieldValue.selection.end.coerceIn(0, diskContent.length)
+                    undoRedoManager.reset(diskContent, preservedPos)
                     _uiState.update {
                         it.copy(
-                            textFieldValue = TextFieldValue(diskContent, TextRange(diskContent.length)),
+                            textFieldValue = TextFieldValue(diskContent, TextRange(preservedPos)),
                             stats = TextStatistics.compute(diskContent),
                             hasUnsavedChanges = false
                         )
@@ -1144,10 +1218,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             if (!silent || summary.errors.isNotEmpty() || summary.conflicts.isNotEmpty()) {
                 val msg = when {
-                    summary.errors.isNotEmpty() -> "同步錯誤：${summary.errors.first()}"
-                    summary.conflicts.isNotEmpty() -> "發現 ${summary.conflicts.size} 個同步衝突，請處理"
-                    summary.uploadedCount == 0 && summary.downloadedCount == 0 -> "已是最新狀態"
-                    else -> "同步完成：上傳 ${summary.uploadedCount}，下載 ${summary.downloadedCount}"
+                    summary.errors.isNotEmpty() -> "Sync error: ${summary.errors.first()}"
+                    summary.conflicts.isNotEmpty() -> "${summary.conflicts.size} sync conflict(s) found"
+                    summary.uploadedCount == 0 && summary.downloadedCount == 0 -> "${cloud.provider.displayName}: Up to date"
+                    else -> "${cloud.provider.displayName}: ↑${summary.uploadedCount} ↓${summary.downloadedCount}"
                 }
                 showTransientStatus(msg)
             }
@@ -1157,14 +1231,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun syncActiveFileToWebDav() {
         val state = _uiState.value
         val path = state.activeFilePath ?: return
-        val config = state.settings.webDav
-        if (!config.allowsRealtimeAutoSync || syncEngine.validateSyncScope(config) != null || state.isSyncing) return
+        val cloud = state.settings.effectiveCloudSync
+        val webDav = state.settings.webDav
+        if (!cloud.allowsRealtimeAutoSync || cloudSyncEngine.validateSyncScope(cloud, webDav) != null || state.isSyncing) return
 
         viewModelScope.launch {
             flushSaveNow()
             _uiState.update { it.copy(isSyncing = true) }
-            // During active writing, local version takes priority over cloud (no mid-writing conflict popups)
-            val result = syncEngine.syncSingleFile(config, path, preferLocalOnConflict = true)
+            val result = cloudSyncEngine.syncSingleFile(cloud, webDav, path, preferLocalOnConflict = true)
             val tree = localRepo.loadTree()
             result.onSuccess { conflict ->
                 val stamp = timeFormatter.format(Date())
@@ -1178,16 +1252,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(isSyncing = false) }
-                showTransientStatus("自動同步失敗：${err.message}")
+                showTransientStatus("Auto-sync failed: ${err.message}")
             }
         }
     }
 
-    /**
-     * Low-traffic batch push for INTERVAL mode: uploads ONLY files that have local modifications
-     * or are local-only, prioritizing local edits over cloud without interrupting active writing.
-     */
-    private suspend fun pushPendingFilesToWebDav(config: WebDavConfig, pendingPaths: List<String>) {
+    private suspend fun pushPendingFilesToWebDav(
+        cloud: CloudSyncConfig,
+        webDav: WebDavConfig,
+        pendingPaths: List<String>
+    ) {
         if (pendingPaths.isEmpty() || _uiState.value.isSyncing) return
         _uiState.update { it.copy(isSyncing = true) }
         var uploadedCount = 0
@@ -1196,7 +1270,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         for (path in pendingPaths) {
             if (!localRepo.fileExists(path)) continue
-            val result = syncEngine.syncSingleFile(config, path, preferLocalOnConflict = true)
+            val result = cloudSyncEngine.syncSingleFile(cloud, webDav, path, preferLocalOnConflict = true)
             result.onSuccess { conflict ->
                 if (conflict != null) {
                     newConflicts.add(conflict)
@@ -1205,7 +1279,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure { err ->
                 if (firstError == null) {
-                    firstError = err.message ?: "未知錯誤"
+                    firstError = err.message ?: "Unknown error"
                 }
             }
         }
@@ -1221,22 +1295,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         when {
-            firstError != null -> showTransientStatus("定時推送失敗：$firstError")
-            newConflicts.isNotEmpty() -> showTransientStatus("定時推送發現 ${newConflicts.size} 個衝突，請處理")
-            uploadedCount > 0 -> showTransientStatus("定時推送完成：已上傳 $uploadedCount 份變更")
+            firstError != null -> showTransientStatus("Batch push failed: $firstError")
+            newConflicts.isNotEmpty() -> showTransientStatus("Batch push found ${newConflicts.size} conflict(s)")
+            uploadedCount > 0 -> showTransientStatus("${cloud.provider.displayName}: Pushed $uploadedCount file(s)")
         }
     }
 
     fun resolveConflict(conflict: SyncConflict, resolution: ConflictResolution) {
-        val config = _uiState.value.settings.webDav
+        val cloud = _uiState.value.settings.effectiveCloudSync
+        val webDav = _uiState.value.settings.webDav
         viewModelScope.launch {
             _uiState.update { it.copy(isSyncing = true) }
-            val res = syncEngine.resolveConflict(config, conflict, resolution)
+            val res = cloudSyncEngine.resolveConflict(cloud, webDav, conflict, resolution)
             val tree = localRepo.loadTree()
             res.onSuccess { resultingContent ->
                 val isCurrent = _uiState.value.activeFilePath == conflict.relativePath
+                val safePos = _uiState.value.textFieldValue.selection.end.coerceIn(0, resultingContent.length)
                 if (isCurrent) {
-                    undoRedoManager.reset(resultingContent, resultingContent.length)
+                    undoRedoManager.reset(resultingContent, safePos)
                 }
                 _uiState.update { state ->
                     state.copy(
@@ -1244,7 +1320,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         isSyncing = false,
                         conflicts = state.conflicts.filterNot { it.relativePath == conflict.relativePath },
                         textFieldValue = if (isCurrent) {
-                            TextFieldValue(resultingContent, TextRange(resultingContent.length))
+                            TextFieldValue(resultingContent, TextRange(safePos))
                         } else {
                             state.textFieldValue
                         },
@@ -1252,10 +1328,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         hasUnsavedChanges = false
                     )
                 }
-                showTransientStatus("衝突已解決並同步")
+                showTransientStatus("Conflict resolved & synced")
             }.onFailure { err ->
                 _uiState.update { it.copy(isSyncing = false) }
-                showTransientStatus("解決衝突失敗：${err.message}")
+                showTransientStatus("Conflict resolution failed: ${err.message}")
             }
         }
     }
@@ -1404,25 +1480,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showSettings = false) }
     }
 
+    fun updateAppLanguage(language: AppLanguage) {
+        _uiState.update { it.copy(settings = it.settings.copy(language = language)) }
+        viewModelScope.launch {
+            settingsRepo.updateSettings { it.copy(language = language) }
+        }
+    }
+
     fun updateEditorSettings(editor: EditorSettings) {
+        _uiState.update { it.copy(settings = it.settings.copy(editor = editor)) }
         viewModelScope.launch {
             settingsRepo.updateSettings { it.copy(editor = editor) }
         }
     }
 
-    fun updateWebDavConfig(config: WebDavConfig) {
-        _uiState.update { it.copy(settings = it.settings.copy(webDav = config)) }
-        reconcileWebDavSyncScheduler(config)
+    fun updateCloudSyncConfig(cloud: CloudSyncConfig, webDav: WebDavConfig) {
+        val syncedWebDav = if (cloud.provider == CloudSyncProviderType.WEBDAV) {
+            webDav.copy(
+                enabled = cloud.enabled,
+                remoteRootPath = cloud.remoteRootPath,
+                syncSpecificFolderOnly = cloud.syncSpecificFolderOnly,
+                syncMode = cloud.syncMode,
+                syncIntervalMinutes = cloud.safeSyncIntervalMinutes
+            )
+        } else {
+            webDav
+        }
+        _uiState.update {
+            it.copy(
+                settings = it.settings.copy(
+                    cloudSync = cloud,
+                    webDav = syncedWebDav
+                )
+            )
+        }
+        reconcileCloudSyncScheduler(cloud, syncedWebDav)
         viewModelScope.launch {
-            settingsRepo.updateSettings { it.copy(webDav = config) }
-            showTransientStatus("WebDAV 設定已儲存（${config.syncPolicyShortLabel}）")
+            settingsRepo.updateSettings {
+                it.copy(cloudSync = cloud, webDav = syncedWebDav)
+            }
+            showTransientStatus("${cloud.provider.displayName} saved")
         }
     }
 
-    fun testWebDavConnection(config: WebDavConfig) {
+    fun updateWebDavConfig(config: WebDavConfig) {
+        val currentCloud = _uiState.value.settings.effectiveCloudSync
+        val updatedCloud = currentCloud.copy(
+            provider = CloudSyncProviderType.WEBDAV,
+            enabled = config.enabled,
+            remoteRootPath = config.remoteRootPath,
+            syncSpecificFolderOnly = config.syncSpecificFolderOnly,
+            syncMode = config.effectiveSyncMode,
+            syncIntervalMinutes = config.safeSyncIntervalMinutes
+        )
+        updateCloudSyncConfig(updatedCloud, config)
+    }
+
+    fun testCloudSyncConnection(cloud: CloudSyncConfig, webDav: WebDavConfig) {
         viewModelScope.launch {
             _uiState.update { it.copy(isTestingWebDav = true, webDavTestResult = null) }
-            val result = webDavClient.testConnection(config)
+            val result = cloudSyncEngine.testConnection(cloud, webDav)
             _uiState.update {
                 it.copy(
                     isTestingWebDav = false,
@@ -1435,11 +1552,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- WebDAV Remote Folder Browser Actions ---
+    fun testWebDavConnection(config: WebDavConfig) {
+        val cloud = _uiState.value.settings.effectiveCloudSync.copy(
+            provider = CloudSyncProviderType.WEBDAV,
+            enabled = config.enabled,
+            remoteRootPath = config.remoteRootPath
+        )
+        testCloudSyncConnection(cloud, config)
+    }
 
-    fun openWebDavFolderBrowser(draftConfig: WebDavConfig) {
-        activeBrowserConfig = draftConfig
-        val initialPath = draftConfig.displayRemoteFolderPath
+    // --- Cloud Remote Folder Browser Actions (All 5 Providers) ---
+
+    fun openCloudFolderBrowser(draftCloud: CloudSyncConfig, draftWebDav: WebDavConfig) {
+        activeBrowserCloudConfig = draftCloud
+        activeBrowserConfig = draftWebDav
+        val initialPath = draftCloud.displayRemoteFolderPath
         _uiState.update {
             it.copy(
                 webDavBrowserState = WebDavFolderBrowserState(
@@ -1452,6 +1579,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         loadWebDavBrowserDirectory(initialPath, fallbackToRootOnFailure = initialPath != "/")
+    }
+
+    fun openWebDavFolderBrowser(draftConfig: WebDavConfig) {
+        val cloud = _uiState.value.settings.effectiveCloudSync.copy(
+            provider = CloudSyncProviderType.WEBDAV,
+            enabled = draftConfig.enabled,
+            remoteRootPath = draftConfig.remoteRootPath,
+            syncSpecificFolderOnly = draftConfig.syncSpecificFolderOnly,
+            syncMode = draftConfig.effectiveSyncMode,
+            syncIntervalMinutes = draftConfig.safeSyncIntervalMinutes
+        )
+        openCloudFolderBrowser(cloud, draftConfig)
     }
 
     fun navigateWebDavBrowser(path: String) {
@@ -1473,8 +1612,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createWebDavRemoteFolder(folderName: String) {
-        val config = activeBrowserConfig ?: _uiState.value.settings.webDav
-        val parentPath = _uiState.value.webDavBrowserState.currentPath
+        val cloud = activeBrowserCloudConfig ?: _uiState.value.settings.effectiveCloudSync
+        val webDav = activeBrowserConfig ?: _uiState.value.settings.webDav
+        val parentPath = _uiState.value.webDavBrowserState.currentPath.trim().trim('/')
+        val cleanName = folderName.trim().replace(Regex("[/\\\\:*?\"<>|]"), "_")
+        if (cleanName.isBlank()) return
+        val newFolderPath = if (parentPath.isEmpty()) "/$cleanName" else "/$parentPath/$cleanName"
         webDavBrowseJob?.cancel()
         webDavBrowseJob = viewModelScope.launch {
             _uiState.update {
@@ -1485,21 +1628,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
-            val created = webDavClient.createRemoteSubfolder(config, parentPath, folderName)
-            created.onSuccess { newFolderPath ->
+            val created = cloudSyncEngine.createFolder(cloud, webDav, newFolderPath)
+            created.onSuccess {
                 _uiState.update {
                     it.copy(
                         webDavBrowserState = it.webDavBrowserState.copy(isCreatingFolder = false)
                     )
                 }
-                showTransientStatus("已於雲端建立資料夾：$newFolderPath")
+                showTransientStatus("Created folder: $newFolderPath")
                 loadWebDavBrowserDirectory(newFolderPath, fallbackToRootOnFailure = false)
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
                         webDavBrowserState = it.webDavBrowserState.copy(
                             isCreatingFolder = false,
-                            error = err.message ?: "建立雲端資料夾失敗"
+                            error = err.message ?: "Failed to create folder"
                         )
                     )
                 }
@@ -1509,23 +1652,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectWebDavBrowserFolder(selectedPath: String) {
         val normalized = selectedPath.trim().trim('/').let { if (it.isEmpty()) "/" else "/$it" }
-        val baseConfig = activeBrowserConfig ?: _uiState.value.settings.webDav
-        val updated = baseConfig.copy(remoteRootPath = normalized)
+        val baseCloud = activeBrowserCloudConfig ?: _uiState.value.settings.effectiveCloudSync
+        val baseWebDav = activeBrowserConfig ?: _uiState.value.settings.webDav
+        val updatedCloud = baseCloud.copy(remoteRootPath = normalized)
+        val updatedWebDav = if (updatedCloud.provider == CloudSyncProviderType.WEBDAV) {
+            baseWebDav.copy(remoteRootPath = normalized)
+        } else {
+            baseWebDav
+        }
+        activeBrowserCloudConfig = null
         activeBrowserConfig = null
         _uiState.update {
             it.copy(
                 webDavBrowserState = WebDavFolderBrowserState(isOpen = false),
-                settings = it.settings.copy(webDav = updated)
+                settings = it.settings.copy(cloudSync = updatedCloud, webDav = updatedWebDav)
             )
         }
         viewModelScope.launch {
-            settingsRepo.updateSettings { it.copy(webDav = updated) }
-            showTransientStatus("已指定 WebDAV 同步資料夾：$normalized")
+            settingsRepo.updateSettings { it.copy(cloudSync = updatedCloud, webDav = updatedWebDav) }
+            showTransientStatus("${updatedCloud.provider.displayName} folder: $normalized")
         }
     }
 
     fun closeWebDavFolderBrowser() {
         webDavBrowseJob?.cancel()
+        activeBrowserCloudConfig = null
         activeBrowserConfig = null
         _uiState.update {
             it.copy(webDavBrowserState = WebDavFolderBrowserState(isOpen = false))
@@ -1533,7 +1684,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadWebDavBrowserDirectory(path: String, fallbackToRootOnFailure: Boolean) {
-        val config = activeBrowserConfig ?: _uiState.value.settings.webDav
+        val cloud = activeBrowserCloudConfig ?: _uiState.value.settings.effectiveCloudSync
+        val webDav = activeBrowserConfig ?: _uiState.value.settings.webDav
         val normalized = path.trim().trim('/').let { if (it.isEmpty()) "/" else "/$it" }
         webDavBrowseJob?.cancel()
         webDavBrowseJob = viewModelScope.launch {
@@ -1547,7 +1699,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
-            val result = webDavClient.listRemoteFolders(config, normalized)
+            val result = cloudSyncEngine.listFolders(cloud, webDav, normalized)
             result.onSuccess { folders ->
                 _uiState.update {
                     it.copy(
@@ -1569,7 +1721,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 currentPath = normalized,
                                 folders = emptyList(),
                                 isLoading = false,
-                                error = err.message ?: "讀取雲端資料夾失敗"
+                                error = err.message ?: "Failed to list cloud folders"
                             )
                         )
                     }
@@ -1921,5 +2073,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             delay(3200)
             _uiState.update { it.copy(statusBanner = null) }
         }
+    }
+
+    companion object {
+        private const val MAX_SAVED_CURSOR_ENTRIES = 200
     }
 }
